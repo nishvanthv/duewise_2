@@ -1,0 +1,8 @@
+{
+  "name": "DueWise 2",
+  "description": "Privacy-first local payment radar scanning SMS, notifications, and Gmail on-device for subscriptions, COD deliveries, and upcoming bills.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
