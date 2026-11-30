@@ -32,9 +32,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Autorenew
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
@@ -77,8 +80,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.DueItemEntity
+import com.example.data.local.NotificationPrefsState
 import com.example.data.model.BillingCycle
 import com.example.data.model.DueCategory
+import com.example.ui.components.AccountAuthSheet
 import com.example.ui.components.AddEditItemSheet
 import com.example.ui.components.DueItemCard
 import com.example.ui.components.ItemDetailSheet
@@ -105,6 +110,7 @@ fun DueWiseScreen(
     onTabSelected: (DueCategory) -> Unit,
     onToggleShowCompleted: () -> Unit,
     onOpenSources: () -> Unit,
+    onOpenAccount: () -> Unit,
     onOpenAddManual: () -> Unit,
     onOpenDetail: (DueItemEntity) -> Unit,
     onOpenEdit: (DueItemEntity) -> Unit,
@@ -128,10 +134,18 @@ fun DueWiseScreen(
     onClearUndoItem: () -> Unit,
     onRequestSmsPermission: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
-    onUnlinkGmailAccount: (String) -> Unit,
-    onToggleAllInboxScanner: (Boolean) -> Unit,
+    onRequestPostNotificationsPermission: () -> Unit,
+    onDisconnectGmailAccount: (accountId: String, email: String, purgeItems: Boolean) -> Unit,
+    onToggleAccountAllInbox: (accountId: String, enabled: Boolean) -> Unit,
+    onUpdateNotificationPrefs: (NotificationPrefsState) -> Unit,
     onClearGmailError: () -> Unit,
-    onExtractPastedText: (rawText: String, sourceLabel: String) -> Unit
+    onExtractPastedText: (rawText: String, sourceLabel: String) -> Unit,
+    onLogin: (email: String, password: String) -> Unit,
+    onRegister: (email: String, password: String, displayName: String?, currency: String) -> Unit,
+    onSyncCloudNow: () -> Unit,
+    onLogout: () -> Unit,
+    onDeleteAccount: () -> Unit,
+    onClearAuthError: () -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -203,17 +217,22 @@ fun DueWiseScreen(
                     .widthIn(max = 640.dp)
                     .padding(horizontal = 20.dp)
             ) {
-                // Top Header Bar
                 TopHeaderBar(
                     isScanning = uiState.isScanning,
                     activeSourcesCount = uiState.sources.activeSourceCount,
+                    cloud = uiState.cloud,
+                    onOpenAccount = onOpenAccount,
                     onOpenSources = onOpenSources,
                     onScanNowClick = onScanNowClick
                 )
 
+                if (uiState.cloud.isSignedIn && !uiState.cloud.isOnline) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OfflineCachedStrip(pendingSyncCount = uiState.cloud.pendingSyncCount)
+                }
+
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Hero Total Strip
                 HeroTotalStrip(
                     selectedTab = uiState.selectedTab,
                     totalAmount = uiState.totalDueForSelectedTab(todayStart),
@@ -228,14 +247,12 @@ fun DueWiseScreen(
 
                 Spacer(modifier = Modifier.height(18.dp))
 
-                // 3-Tab Category Switcher
                 CategoryTabRow(
                     selectedTab = uiState.selectedTab,
                     countForTab = { uiState.activeCountForTab(it) },
                     onTabSelected = onTabSelected
                 )
 
-                // Optional Scan Feedback Banner
                 AnimatedVisibility(
                     visible = uiState.scanBanner != null,
                     enter = fadeIn(tween(200)),
@@ -252,7 +269,6 @@ fun DueWiseScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Content List or Empty State
                 if (upcomingItems.isEmpty() && pastDateItems.isEmpty()) {
                     EmptyCategoryState(
                         category = uiState.selectedTab,
@@ -330,20 +346,36 @@ fun DueWiseScreen(
         }
     }
 
-    // Active Modal Bottom Sheets
     when (val sheet = uiState.activeSheet) {
         is ActiveSheet.Sources -> {
             SourcesBottomSheet(
                 sources = uiState.sources,
+                cloud = uiState.cloud,
                 onDismiss = onDismissSheet,
+                onOpenAccountSheet = onOpenAccount,
                 onRequestSmsPermission = onRequestSmsPermission,
                 onOpenNotificationAccess = onOpenNotificationAccess,
+                onRequestPostNotificationsPermission = onRequestPostNotificationsPermission,
                 onLinkGmail = onLinkGmailClick,
-                onUnlinkGmail = onUnlinkGmailAccount,
-                onToggleAllInboxScanner = onToggleAllInboxScanner,
+                onDisconnectGmail = onDisconnectGmailAccount,
+                onToggleAccountAllInbox = onToggleAccountAllInbox,
+                onUpdateNotificationPrefs = onUpdateNotificationPrefs,
                 onClearGmailError = onClearGmailError,
                 onOpenPasteText = onOpenPasteText,
                 onScanNow = onScanNowClick
+            )
+        }
+        is ActiveSheet.Account -> {
+            AccountAuthSheet(
+                cloud = uiState.cloud,
+                defaultCurrency = uiState.defaultCurrencySymbol,
+                onDismiss = onDismissSheet,
+                onLogin = onLogin,
+                onRegister = onRegister,
+                onSyncNow = onSyncCloudNow,
+                onLogout = onLogout,
+                onDeleteAccount = onDeleteAccount,
+                onClearError = onClearAuthError
             )
         }
         is ActiveSheet.AddEdit -> {
@@ -380,6 +412,8 @@ fun DueWiseScreen(
 private fun TopHeaderBar(
     isScanning: Boolean,
     activeSourcesCount: Int,
+    cloud: CloudAccountState,
+    onOpenAccount: () -> Unit,
     onOpenSources: () -> Unit,
     onScanNowClick: () -> Unit
 ) {
@@ -410,21 +444,42 @@ private fun TopHeaderBar(
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = LayeredCharcoal,
-                border = BorderStroke(1.dp, HairlineBorder)
+                border = BorderStroke(1.dp, HairlineBorder),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onOpenAccount)
+                    .testTag("header_status_badge")
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
+                    val (badgeIcon, badgeText, badgeTint) = when {
+                        cloud.isSignedIn && !cloud.isOnline -> Triple(
+                            Icons.Outlined.CloudOff,
+                            stringResource(R.string.offline_badge),
+                            AmberAlert
+                        )
+                        cloud.isSignedIn -> Triple(
+                            Icons.Outlined.CloudDone,
+                            stringResource(R.string.cloud_synced_badge),
+                            ElectricLime
+                        )
+                        else -> Triple(
+                            Icons.Outlined.Lock,
+                            stringResource(R.string.local_only_badge),
+                            ElectricLime
+                        )
+                    }
                     Icon(
-                        imageVector = Icons.Outlined.Lock,
-                        contentDescription = "On-device local privacy",
-                        tint = ElectricLime,
+                        imageVector = badgeIcon,
+                        contentDescription = badgeText,
+                        tint = badgeTint,
                         modifier = Modifier.size(11.dp)
                     )
                     Text(
-                        text = stringResource(R.string.local_only_badge),
+                        text = badgeText,
                         style = MaterialTheme.typography.labelSmall,
                         color = CoolAsh
                     )
@@ -434,8 +489,42 @@ private fun TopHeaderBar(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            Surface(
+                shape = CircleShape,
+                color = LayeredCharcoal,
+                border = BorderStroke(
+                    1.dp,
+                    if (cloud.isSignedIn) ElectricLime.copy(alpha = 0.5f) else HairlineBorder
+                ),
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("account_button")
+                    .clip(CircleShape)
+                    .clickable(onClick = onOpenAccount)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (cloud.isSignedIn) {
+                        val initial = (cloud.displayName?.firstOrNull()
+                            ?: cloud.userEmail?.firstOrNull()
+                            ?: 'D').uppercaseChar().toString()
+                        Text(
+                            text = initial,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = ElectricLime
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.AccountCircle,
+                            contentDescription = "Sign in to DueWise Cloud",
+                            tint = PureMist,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                }
+            }
+
             Box(contentAlignment = Alignment.TopEnd) {
                 Surface(
                     shape = CircleShape,
@@ -450,7 +539,7 @@ private fun TopHeaderBar(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Outlined.Tune,
-                            contentDescription = "Manage local scan sources",
+                            contentDescription = "Manage scan sources and Gmail",
                             tint = PureMist,
                             modifier = Modifier.size(20.dp)
                         )
@@ -484,9 +573,9 @@ private fun TopHeaderBar(
                     .clickable(enabled = !isScanning, onClick = onScanNowClick)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 16.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (isScanning) {
                         CircularProgressIndicator(
@@ -509,6 +598,42 @@ private fun TopHeaderBar(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun OfflineCachedStrip(pendingSyncCount: Int) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = AmberAlertDim,
+        border = BorderStroke(1.dp, AmberAlert.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("offline_cached_strip")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.CloudOff,
+                contentDescription = null,
+                tint = AmberAlert,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = if (pendingSyncCount > 0) {
+                    "Offline — showing cached data ($pendingSyncCount change(s) queued to sync)"
+                } else {
+                    "Offline — showing cached data"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = PureMist
+            )
         }
     }
 }
@@ -976,6 +1101,7 @@ private fun DueWiseScreenPreview() {
             onTabSelected = {},
             onToggleShowCompleted = {},
             onOpenSources = {},
+            onOpenAccount = {},
             onOpenAddManual = {},
             onOpenDetail = {},
             onOpenEdit = {},
@@ -989,10 +1115,18 @@ private fun DueWiseScreenPreview() {
             onClearUndoItem = {},
             onRequestSmsPermission = {},
             onOpenNotificationAccess = {},
-            onUnlinkGmailAccount = {},
-            onToggleAllInboxScanner = {},
+            onRequestPostNotificationsPermission = {},
+            onDisconnectGmailAccount = { _, _, _ -> },
+            onToggleAccountAllInbox = { _, _ -> },
+            onUpdateNotificationPrefs = {},
             onClearGmailError = {},
-            onExtractPastedText = { _, _ -> }
+            onExtractPastedText = { _, _ -> },
+            onLogin = { _, _ -> },
+            onRegister = { _, _, _, _ -> },
+            onSyncCloudNow = {},
+            onLogout = {},
+            onDeleteAccount = {},
+            onClearAuthError = {}
         )
     }
 }

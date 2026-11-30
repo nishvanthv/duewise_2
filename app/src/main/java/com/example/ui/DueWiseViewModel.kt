@@ -1,26 +1,33 @@
 package com.example.ui
 
-import android.accounts.AccountManager
-import android.app.Activity
 import android.app.Application
-import android.app.PendingIntent
-import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.DueItemEntity
 import com.example.data.local.DueItemRepository
 import com.example.data.local.DueWiseDatabase
 import com.example.data.local.LocalPreferencesRepository
+import com.example.data.local.NotificationPrefsState
+import com.example.data.local.SessionManager
+import com.example.data.local.SyncState
 import com.example.data.model.BillingCycle
 import com.example.data.model.DueCategory
 import com.example.data.model.SourceType
-import com.example.scanner.GmailAuthManager
-import com.example.scanner.GmailAuthOutcome
-import com.example.scanner.GmailScanner
+import com.example.data.remote.AndroidNetworkMonitor
+import com.example.data.remote.ApiResult
+import com.example.data.remote.BackendClientFactory
+import com.example.data.remote.GmailAccountDto
+import com.example.data.remote.SyncJobDto
+import com.example.data.sync.CloudSyncOutcome
+import com.example.data.sync.CloudSyncRepository
+import com.example.notifications.NotificationHelper
+import com.example.scanner.GmailOAuthCallbackResult
+import com.example.scanner.GmailOAuthCoordinator
 import com.example.scanner.NotificationScanner
 import com.example.scanner.OnDeviceTransactionParser
 import com.example.scanner.ScanCoordinator
 import com.example.scanner.SmsScanner
+import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -29,10 +36,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.TimeZone
 import java.util.UUID
 
 sealed class ActiveSheet {
     data object Sources : ActiveSheet()
+    data object Account : ActiveSheet()
     data class AddEdit(val item: DueItemEntity? = null) : ActiveSheet()
     data class Detail(val item: DueItemEntity) : ActiveSheet()
     data class PasteText(
@@ -47,8 +56,7 @@ data class SourcePermissionsState(
     val linkedGmailAccounts: List<String> = emptyList(),
     val allInboxScanEnabled: Boolean = true,
     val isGmailLinking: Boolean = false,
-    val gmailError: String? = null,
-    val gmailNeedsSetupGuide: Boolean = false
+    val gmailError: String? = null
 ) {
     val activeSourceCount: Int
         get() = listOf(
@@ -57,6 +65,21 @@ data class SourcePermissionsState(
             linkedGmailAccounts.isNotEmpty()
         ).count { it }
 }
+
+data class CloudAccountState(
+    val isSignedIn: Boolean = false,
+    val userEmail: String? = null,
+    val displayName: String? = null,
+    val lastCloudSyncIso: String? = null,
+    val isOnline: Boolean = true,
+    val isAuthBusy: Boolean = false,
+    val authError: String? = null,
+    val pendingSyncCount: Int = 0,
+    val gmailAccounts: List<GmailAccountDto> = emptyList(),
+    val recentSyncJobs: List<SyncJobDto> = emptyList(),
+    val notificationPrefs: NotificationPrefsState = NotificationPrefsState(),
+    val hasPostNotificationsPermission: Boolean = true
+)
 
 data class ScanBannerMessage(
     val text: String,
@@ -69,13 +92,12 @@ data class DueWiseUiState(
     val showCompleted: Boolean = false,
     val isScanning: Boolean = false,
     val sources: SourcePermissionsState = SourcePermissionsState(),
+    val cloud: CloudAccountState = CloudAccountState(),
     val lastScanMillis: Long? = null,
     val defaultCurrencySymbol: String = "₹",
     val scanBanner: ScanBannerMessage? = null,
     val activeSheet: ActiveSheet? = null,
-    val pendingAccountPickerIntent: Intent? = null,
-    val pendingGmailResolution: PendingIntent? = null,
-    val pendingGmailRecoverableIntent: Intent? = null,
+    val pendingOAuthBrowserUrl: String? = null,
     val recentlyRemovedItem: DueItemEntity? = null
 ) {
     fun itemsForTab(category: DueCategory): List<DueItemEntity> {
@@ -184,28 +206,56 @@ class DueWiseViewModel(application: Application) : AndroidViewModel(application)
     private val database = DueWiseDatabase.getInstance(application)
     private val repository = DueItemRepository(database.dueItemDao())
     private val prefsRepo = LocalPreferencesRepository(application)
+    private val sessionManager = SessionManager(application)
+    private val networkMonitor = AndroidNetworkMonitor(application)
+
+    private val internalState = MutableStateFlow(InternalUiState())
+
+    private val backendApi = BackendClientFactory.create(
+        sessionManager = sessionManager,
+        onSessionExpired = {
+            internalState.update {
+                it.copy(
+                    gmailAccounts = emptyList(),
+                    recentSyncJobs = emptyList(),
+                    scanBanner = ScanBannerMessage(
+                        text = "Your DueWise Cloud session expired. Please sign in again.",
+                        isWarning = true
+                    )
+                )
+            }
+        }
+    )
+
+    private val cloudSyncRepo = CloudSyncRepository(
+        api = backendApi,
+        sessionManager = sessionManager,
+        dueItemRepository = repository,
+        networkMonitor = networkMonitor
+    )
+
     private val smsScanner = SmsScanner(application)
     private val notificationScanner = NotificationScanner(application, database.capturedNotificationDao())
-    private val gmailScanner = GmailScanner()
-    private val gmailAuthManager = GmailAuthManager(application)
     private val scanCoordinator = ScanCoordinator(
         smsScanner = smsScanner,
         notificationScanner = notificationScanner,
-        gmailScanner = gmailScanner,
-        repository = repository
+        repository = repository,
+        cloudSyncRepository = cloudSyncRepo
     )
 
-    private val cachedTokensByEmail = mutableMapOf<String, String>()
-    private var pendingAuthEmail: String? = null
-    private var scanPendingAfterGmailAuth = false
-
-    private val internalState = MutableStateFlow(InternalUiState())
+    private var connectGmailAfterAuth = false
 
     val uiState: StateFlow<DueWiseUiState> = combine(
         repository.allItems,
         prefsRepo.prefsFlow,
+        sessionManager.sessionFlow,
+        networkMonitor.isOnline,
         internalState
-    ) { items, prefs, internal ->
+    ) { items, prefs, session, isOnline, internal ->
+        val pendingCount = items.count {
+            it.syncState == SyncState.PENDING_UPDATE || it.syncState == SyncState.PENDING_DELETE
+        }
+        val connectedEmails = internal.gmailAccounts.map { it.gmailEmail }
         DueWiseUiState(
             selectedTab = internal.selectedTab,
             allItems = items,
@@ -214,19 +264,30 @@ class DueWiseViewModel(application: Application) : AndroidViewModel(application)
             sources = SourcePermissionsState(
                 hasSmsPermission = internal.hasSmsPermission,
                 hasNotificationAccess = internal.hasNotificationAccess,
-                linkedGmailAccounts = prefs.linkedGmailAccounts,
+                linkedGmailAccounts = connectedEmails,
                 allInboxScanEnabled = prefs.allInboxScanEnabled,
                 isGmailLinking = internal.isGmailLinking,
-                gmailError = internal.gmailError,
-                gmailNeedsSetupGuide = internal.gmailNeedsSetupGuide
+                gmailError = internal.gmailError
+            ),
+            cloud = CloudAccountState(
+                isSignedIn = session != null,
+                userEmail = session?.email,
+                displayName = session?.displayName,
+                lastCloudSyncIso = session?.lastCloudSyncIso,
+                isOnline = isOnline,
+                isAuthBusy = internal.isAuthBusy,
+                authError = internal.authError,
+                pendingSyncCount = pendingCount,
+                gmailAccounts = internal.gmailAccounts,
+                recentSyncJobs = internal.recentSyncJobs,
+                notificationPrefs = prefs.notificationPrefs,
+                hasPostNotificationsPermission = internal.hasPostNotificationsPermission
             ),
             lastScanMillis = prefs.lastScanMillis,
-            defaultCurrencySymbol = prefs.defaultCurrencySymbol,
+            defaultCurrencySymbol = session?.defaultCurrency ?: prefs.defaultCurrencySymbol,
             scanBanner = internal.scanBanner,
             activeSheet = internal.activeSheet,
-            pendingAccountPickerIntent = internal.pendingAccountPickerIntent,
-            pendingGmailResolution = internal.pendingGmailResolution,
-            pendingGmailRecoverableIntent = internal.pendingGmailRecoverableIntent,
+            pendingOAuthBrowserUrl = internal.pendingOAuthBrowserUrl,
             recentlyRemovedItem = internal.recentlyRemovedItem
         )
     }.stateIn(
@@ -236,8 +297,53 @@ class DueWiseViewModel(application: Application) : AndroidViewModel(application)
     )
 
     init {
+        NotificationHelper.ensureChannels(application)
         refreshSourcePermissions()
         migrateAndPruneLegacyItemsIfNeeded()
+        registerFcmTokenBestEffort()
+        observeConnectivityAndBootstrapCloud()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        networkMonitor.stop()
+    }
+
+    private fun observeConnectivityAndBootstrapCloud() {
+        viewModelScope.launch {
+            var wasOnline = networkMonitor.isCurrentlyOnline()
+            if (wasOnline && sessionManager.currentSession() != null) {
+                syncCloudStateSilently()
+            }
+            networkMonitor.isOnline
+                .collect { nowOnline ->
+                    if (nowOnline && !wasOnline && sessionManager.currentSession() != null) {
+                        syncCloudStateSilently()
+                    }
+                    wasOnline = nowOnline
+                }
+        }
+    }
+
+    private suspend fun syncCloudStateSilently() {
+        val prefs = prefsRepo.prefsFlow.first().notificationPrefs
+        cloudSyncRepo.registerDeviceTokenIfPossible(prefs)
+        cloudSyncRepo.syncDueItemsIncremental()
+        refreshCloudGmailStatus()
+    }
+
+    private fun registerFcmTokenBestEffort() {
+        runCatching {
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+                if (!token.isNullOrBlank()) {
+                    viewModelScope.launch {
+                        sessionManager.saveFcmToken(token)
+                        val prefs = prefsRepo.prefsFlow.first().notificationPrefs
+                        cloudSyncRepo.registerDeviceTokenIfPossible(prefs, token)
+                    }
+                }
+            }
+        }
     }
 
     private fun migrateAndPruneLegacyItemsIfNeeded() {
@@ -260,11 +366,32 @@ class DueWiseViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshSourcePermissions() {
+        val app = getApplication<Application>()
         internalState.update {
             it.copy(
                 hasSmsPermission = smsScanner.hasPermission(),
-                hasNotificationAccess = notificationScanner.isEnabled()
+                hasNotificationAccess = notificationScanner.isEnabled(),
+                hasPostNotificationsPermission = NotificationHelper.hasNotificationPermission(app)
             )
+        }
+        viewModelScope.launch {
+            if (sessionManager.currentSession() != null && networkMonitor.isCurrentlyOnline()) {
+                refreshCloudGmailStatus()
+            }
+        }
+    }
+
+    private suspend fun refreshCloudGmailStatus() {
+        when (val res = cloudSyncRepo.fetchGmailStatus()) {
+            is ApiResult.Success -> {
+                internalState.update {
+                    it.copy(
+                        gmailAccounts = res.data.accounts,
+                        recentSyncJobs = res.data.recentJobs
+                    )
+                }
+            }
+            is ApiResult.Failure -> Unit
         }
     }
 
@@ -279,6 +406,10 @@ class DueWiseViewModel(application: Application) : AndroidViewModel(application)
     fun openSourcesSheet() {
         refreshSourcePermissions()
         internalState.update { it.copy(activeSheet = ActiveSheet.Sources) }
+    }
+
+    fun openAccountSheet() {
+        internalState.update { it.copy(activeSheet = ActiveSheet.Account, authError = null) }
     }
 
     fun openAddSheet() {
@@ -305,11 +436,12 @@ class DueWiseViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun dismissSheet() {
+        connectGmailAfterAuth = false
         internalState.update {
             it.copy(
                 activeSheet = null,
                 gmailError = null,
-                gmailNeedsSetupGuide = false
+                authError = null
             )
         }
     }
@@ -319,210 +451,205 @@ class DueWiseViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun clearGmailError() {
-        internalState.update { it.copy(gmailError = null, gmailNeedsSetupGuide = false) }
+        internalState.update { it.copy(gmailError = null) }
     }
 
-    fun consumePendingAccountPickerIntent() {
-        internalState.update { it.copy(pendingAccountPickerIntent = null) }
+    fun clearAuthError() {
+        internalState.update { it.copy(authError = null) }
     }
 
-    fun consumePendingGmailResolution() {
-        internalState.update { it.copy(pendingGmailResolution = null) }
+    fun consumePendingOAuthBrowserUrl() {
+        internalState.update { it.copy(pendingOAuthBrowserUrl = null) }
     }
 
-    fun consumePendingGmailRecoverableIntent() {
-        internalState.update { it.copy(pendingGmailRecoverableIntent = null) }
-    }
-
-    fun onLinkGmailClick(triggerScanAfter: Boolean = true) {
-        scanPendingAfterGmailAuth = triggerScanAfter
-        internalState.update {
-            it.copy(
-                gmailError = null,
-                gmailNeedsSetupGuide = false,
-                pendingAccountPickerIntent = gmailAuthManager.createAccountPickerIntent()
-            )
-        }
-    }
-
-    fun onAccountPickedFromManager(activity: Activity?, resultOk: Boolean, data: Intent?) {
-        if (!resultOk) {
-            scanPendingAfterGmailAuth = false
-            internalState.update { it.copy(isGmailLinking = false) }
-            return
-        }
-        val pickedEmail = data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)?.trim()
-        if (pickedEmail.isNullOrBlank()) {
-            scanPendingAfterGmailAuth = false
-            internalState.update {
-                it.copy(
-                    isGmailLinking = false,
-                    gmailError = "No Google account was selected."
-                )
-            }
-            return
-        }
-
+    fun onLoginClick(email: String, password: String) {
+        if (internalState.value.isAuthBusy) return
         viewModelScope.launch {
-            internalState.update {
-                it.copy(
-                    isGmailLinking = true,
-                    gmailError = null,
-                    gmailNeedsSetupGuide = false
-                )
-            }
-            when (val outcome = gmailAuthManager.authorizeAccount(pickedEmail, activity)) {
-                is GmailAuthOutcome.Authorized -> {
-                    handleGmailTokenObtained(outcome.accessToken, outcome.accountEmail)
-                }
-                is GmailAuthOutcome.NeedsResolution -> {
-                    pendingAuthEmail = outcome.accountEmail
+            internalState.update { it.copy(isAuthBusy = true, authError = null) }
+            when (val res = cloudSyncRepo.login(email, password)) {
+                is ApiResult.Success -> {
+                    prefsRepo.setDefaultCurrencySymbol(res.data.defaultCurrency)
+                    val shouldConnectGmail = connectGmailAfterAuth
+                    connectGmailAfterAuth = false
                     internalState.update {
                         it.copy(
-                            isGmailLinking = false,
-                            pendingGmailResolution = outcome.pendingIntent
+                            isAuthBusy = false,
+                            authError = null,
+                            activeSheet = null,
+                            scanBanner = ScanBannerMessage("Signed in as ${res.data.email}. Syncing cloud records…")
+                        )
+                    }
+                    syncCloudStateSilently()
+                    if (shouldConnectGmail) {
+                        onLinkGmailClick()
+                    }
+                }
+                is ApiResult.Failure -> {
+                    internalState.update {
+                        it.copy(isAuthBusy = false, authError = res.error.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun onRegisterClick(
+        email: String,
+        password: String,
+        displayName: String?,
+        currency: String
+    ) {
+        if (internalState.value.isAuthBusy) return
+        viewModelScope.launch {
+            internalState.update { it.copy(isAuthBusy = true, authError = null) }
+            val tz = TimeZone.getDefault().id.ifBlank { "UTC" }
+            when (
+                val res = cloudSyncRepo.register(
+                    email = email,
+                    password = password,
+                    displayName = displayName,
+                    timezone = tz,
+                    defaultCurrency = currency
+                )
+            ) {
+                is ApiResult.Success -> {
+                    prefsRepo.setDefaultCurrencySymbol(res.data.defaultCurrency)
+                    val shouldConnectGmail = connectGmailAfterAuth
+                    connectGmailAfterAuth = false
+                    internalState.update {
+                        it.copy(
+                            isAuthBusy = false,
+                            authError = null,
+                            activeSheet = null,
+                            scanBanner = ScanBannerMessage("Account created for ${res.data.email}.")
+                        )
+                    }
+                    val prefs = prefsRepo.prefsFlow.first().notificationPrefs
+                    cloudSyncRepo.registerDeviceTokenIfPossible(prefs)
+                    if (shouldConnectGmail) {
+                        onLinkGmailClick()
+                    }
+                }
+                is ApiResult.Failure -> {
+                    internalState.update {
+                        it.copy(isAuthBusy = false, authError = res.error.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun onLogoutClick() {
+        if (internalState.value.isAuthBusy) return
+        viewModelScope.launch {
+            internalState.update { it.copy(isAuthBusy = true, authError = null) }
+            cloudSyncRepo.logout(clearCloudCachedItems = true)
+            internalState.update {
+                it.copy(
+                    isAuthBusy = false,
+                    activeSheet = null,
+                    gmailAccounts = emptyList(),
+                    recentSyncJobs = emptyList(),
+                    scanBanner = ScanBannerMessage("Signed out. Local SMS and manual items remain on this device.")
+                )
+            }
+        }
+    }
+
+    fun onDeleteAccountClick() {
+        if (internalState.value.isAuthBusy) return
+        viewModelScope.launch {
+            internalState.update { it.copy(isAuthBusy = true, authError = null) }
+            when (val res = cloudSyncRepo.deleteAccount()) {
+                is ApiResult.Success -> {
+                    internalState.update {
+                        it.copy(
+                            isAuthBusy = false,
+                            activeSheet = null,
+                            gmailAccounts = emptyList(),
+                            recentSyncJobs = emptyList(),
+                            scanBanner = ScanBannerMessage(
+                                "Account and cloud data deleted (${res.data} Gmail connection(s) revoked)."
+                            )
                         )
                     }
                 }
-                is GmailAuthOutcome.NeedsRecoverableIntent -> {
-                    pendingAuthEmail = outcome.accountEmail
+                is ApiResult.Failure -> {
                     internalState.update {
-                        it.copy(
-                            isGmailLinking = false,
-                            pendingGmailRecoverableIntent = outcome.intent
-                        )
-                    }
-                }
-                is GmailAuthOutcome.Failed -> {
-                    scanPendingAfterGmailAuth = false
-                    internalState.update {
-                        it.copy(
-                            isGmailLinking = false,
-                            gmailError = outcome.message,
-                            gmailNeedsSetupGuide = outcome.needsAndroidOAuthConfig,
-                            scanBanner = ScanBannerMessage(outcome.message, isWarning = true)
-                        )
+                        it.copy(isAuthBusy = false, authError = res.error.message)
                     }
                 }
             }
         }
     }
 
-    fun onGmailResolutionResult(activity: Activity?, resultOk: Boolean, data: Intent?) {
-        val email = pendingAuthEmail
-        if (!resultOk || email.isNullOrBlank()) {
-            scanPendingAfterGmailAuth = false
-            pendingAuthEmail = null
-            val msg = "Gmail sign-in was cancelled before granting permission."
-            internalState.update {
-                it.copy(
-                    isGmailLinking = false,
-                    isScanning = false,
-                    gmailError = msg,
-                    gmailNeedsSetupGuide = true,
-                    scanBanner = ScanBannerMessage(msg, isWarning = true)
-                )
-            }
-            return
-        }
-
-        val token = gmailAuthManager.extractTokenFromIntent(activity, data)
-        if (token.isNullOrBlank()) {
-            viewModelScope.launch {
-                when (val fallback = gmailAuthManager.fetchTokenViaGoogleAuthUtil(email)) {
-                    is GmailAuthOutcome.Authorized -> {
-                        pendingAuthEmail = null
-                        handleGmailTokenObtained(fallback.accessToken, fallback.accountEmail)
-                    }
-                    is GmailAuthOutcome.NeedsRecoverableIntent -> {
-                        internalState.update {
-                            it.copy(
-                                isGmailLinking = false,
-                                pendingGmailRecoverableIntent = fallback.intent
+    fun onSyncCloudNowClick() {
+        viewModelScope.launch {
+            internalState.update { it.copy(isAuthBusy = true, authError = null) }
+            when (val outcome = cloudSyncRepo.syncDueItemsIncremental()) {
+                is CloudSyncOutcome.Synced -> {
+                    refreshCloudGmailStatus()
+                    internalState.update {
+                        it.copy(
+                            isAuthBusy = false,
+                            activeSheet = null,
+                            scanBanner = ScanBannerMessage(
+                                "Cloud sync complete · ${outcome.reconcileSummary.upsertedCount} item(s) updated"
                             )
-                        }
+                        )
                     }
-                    is GmailAuthOutcome.NeedsResolution -> {
-                        internalState.update {
-                            it.copy(
-                                isGmailLinking = false,
-                                pendingGmailResolution = fallback.pendingIntent
-                            )
-                        }
+                }
+                is CloudSyncOutcome.OfflineCached -> {
+                    internalState.update {
+                        it.copy(
+                            isAuthBusy = false,
+                            authError = "You are offline. Cached data is shown."
+                        )
                     }
-                    is GmailAuthOutcome.Failed -> {
-                        scanPendingAfterGmailAuth = false
-                        pendingAuthEmail = null
-                        internalState.update {
-                            it.copy(
-                                isGmailLinking = false,
-                                isScanning = false,
-                                gmailError = fallback.message,
-                                gmailNeedsSetupGuide = fallback.needsAndroidOAuthConfig
-                            )
-                        }
+                }
+                is CloudSyncOutcome.Failed -> {
+                    internalState.update {
+                        it.copy(isAuthBusy = false, authError = outcome.error.message)
+                    }
+                }
+                is CloudSyncOutcome.NotSignedIn -> {
+                    internalState.update {
+                        it.copy(isAuthBusy = false, activeSheet = ActiveSheet.Account)
                     }
                 }
             }
-            return
-        }
-
-        pendingAuthEmail = null
-        viewModelScope.launch {
-            handleGmailTokenObtained(token, email)
         }
     }
 
-    fun onGmailRecoverableResult(resultOk: Boolean) {
-        val email = pendingAuthEmail
-        if (!resultOk || email.isNullOrBlank()) {
-            scanPendingAfterGmailAuth = false
-            pendingAuthEmail = null
-            val msg = "Gmail access approval was cancelled."
-            internalState.update {
-                it.copy(
-                    isGmailLinking = false,
-                    isScanning = false,
-                    gmailError = msg,
-                    gmailNeedsSetupGuide = true,
-                    scanBanner = ScanBannerMessage(msg, isWarning = true)
-                )
-            }
-            return
-        }
-
+    fun onLinkGmailClick() {
         viewModelScope.launch {
+            val session = sessionManager.currentSession()
+            if (session == null) {
+                connectGmailAfterAuth = true
+                internalState.update {
+                    it.copy(
+                        activeSheet = ActiveSheet.Account,
+                        authError = "Sign in or create a DueWise Cloud account to connect Gmail."
+                    )
+                }
+                return@launch
+            }
             internalState.update { it.copy(isGmailLinking = true, gmailError = null) }
-            when (val outcome = gmailAuthManager.fetchTokenViaGoogleAuthUtil(email)) {
-                is GmailAuthOutcome.Authorized -> {
-                    pendingAuthEmail = null
-                    handleGmailTokenObtained(outcome.accessToken, outcome.accountEmail)
-                }
-                is GmailAuthOutcome.NeedsRecoverableIntent -> {
+            when (val res = cloudSyncRepo.startGmailConnect(GmailOAuthCoordinator.REDIRECT_URI)) {
+                is ApiResult.Success -> {
                     internalState.update {
                         it.copy(
                             isGmailLinking = false,
-                            pendingGmailRecoverableIntent = outcome.intent
+                            pendingOAuthBrowserUrl = res.data
                         )
                     }
                 }
-                is GmailAuthOutcome.NeedsResolution -> {
+                is ApiResult.Failure -> {
                     internalState.update {
                         it.copy(
                             isGmailLinking = false,
-                            pendingGmailResolution = outcome.pendingIntent
-                        )
-                    }
-                }
-                is GmailAuthOutcome.Failed -> {
-                    scanPendingAfterGmailAuth = false
-                    pendingAuthEmail = null
-                    internalState.update {
-                        it.copy(
-                            isGmailLinking = false,
-                            isScanning = false,
-                            gmailError = outcome.message,
-                            gmailNeedsSetupGuide = outcome.needsAndroidOAuthConfig
+                            gmailError = res.error.message,
+                            scanBanner = ScanBannerMessage(res.error.message, isWarning = true)
                         )
                     }
                 }
@@ -530,36 +657,123 @@ class DueWiseViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun onUnlinkGmailAccount(email: String) {
-        cachedTokensByEmail.remove(email)
-        viewModelScope.launch {
-            prefsRepo.removeLinkedGmailAccount(email)
-            internalState.update {
-                it.copy(
-                    gmailError = null,
-                    scanBanner = ScanBannerMessage("Unlinked $email. Existing detected bills remain saved locally.")
-                )
+    fun onGmailOAuthCallback(result: GmailOAuthCallbackResult) {
+        when (result) {
+            is GmailOAuthCallbackResult.Connected -> {
+                val label = result.email ?: "Gmail inbox"
+                viewModelScope.launch {
+                    internalState.update {
+                        it.copy(
+                            isGmailLinking = false,
+                            gmailError = null,
+                            scanBanner = ScanBannerMessage("Connected $label. Syncing bills in background…")
+                        )
+                    }
+                    refreshCloudGmailStatus()
+                    cloudSyncRepo.syncDueItemsIncremental()
+                }
+            }
+            is GmailOAuthCallbackResult.Failed -> {
+                internalState.update {
+                    it.copy(
+                        isGmailLinking = false,
+                        gmailError = result.reason,
+                        scanBanner = ScanBannerMessage(result.reason, isWarning = true)
+                    )
+                }
             }
         }
     }
 
-    fun onToggleAllInboxScanner(enabled: Boolean) {
+    fun onNotificationOpened(eventType: String) {
         viewModelScope.launch {
-            prefsRepo.setAllInboxScanEnabled(enabled)
+            if (eventType == "GMAIL_AUTH_ERROR") {
+                refreshCloudGmailStatus()
+                internalState.update {
+                    it.copy(
+                        activeSheet = ActiveSheet.Sources,
+                        gmailError = "A connected Gmail account requires re-authorization.",
+                        scanBanner = ScanBannerMessage(
+                            "Reconnect your Gmail account to resume automatic bill sync.",
+                            isWarning = true
+                        )
+                    )
+                }
+            } else {
+                syncCloudStateSilently()
+            }
         }
     }
 
-    fun onScanNowClick(activity: Activity? = null) {
+    fun onToggleAccountAllInbox(accountId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            when (val res = cloudSyncRepo.updateAllInboxEnabled(accountId, enabled)) {
+                is ApiResult.Success -> {
+                    internalState.update { state ->
+                        state.copy(
+                            gmailAccounts = state.gmailAccounts.map {
+                                if (it.id == accountId) res.data else it
+                            }
+                        )
+                    }
+                }
+                is ApiResult.Failure -> {
+                    internalState.update {
+                        it.copy(gmailError = res.error.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun onDisconnectGmailAccount(accountId: String, email: String, purgeItems: Boolean) {
+        viewModelScope.launch {
+            when (val res = cloudSyncRepo.disconnectGmailAccount(accountId, purgeItems)) {
+                is ApiResult.Success -> {
+                    refreshCloudGmailStatus()
+                    internalState.update {
+                        it.copy(
+                            gmailError = null,
+                            scanBanner = ScanBannerMessage(
+                                if (purgeItems) {
+                                    "Disconnected $email and removed synced bills."
+                                } else {
+                                    "Disconnected $email. Existing bills remain saved locally."
+                                }
+                            )
+                        )
+                    }
+                }
+                is ApiResult.Failure -> {
+                    internalState.update {
+                        it.copy(
+                            gmailError = res.error.message,
+                            scanBanner = ScanBannerMessage(res.error.message, isWarning = true)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun onUpdateNotificationPreferences(updated: NotificationPrefsState) {
+        viewModelScope.launch {
+            prefsRepo.setNotificationPreferences(updated)
+            cloudSyncRepo.syncNotificationPreferences(updated)
+        }
+    }
+
+    fun onScanNowClick() {
         if (internalState.value.isScanning) return
         refreshSourcePermissions()
         val current = uiState.value
 
-        if (current.sources.activeSourceCount == 0) {
+        if (current.sources.activeSourceCount == 0 && !current.cloud.isSignedIn) {
             internalState.update {
                 it.copy(
                     activeSheet = ActiveSheet.Sources,
                     scanBanner = ScanBannerMessage(
-                        text = "Link a Gmail account or enable SMS / Notifications first.",
+                        text = "Sign in to connect Gmail or enable SMS / Notifications first.",
                         isWarning = true
                     )
                 )
@@ -569,49 +783,60 @@ class DueWiseViewModel(application: Application) : AndroidViewModel(application)
 
         viewModelScope.launch {
             internalState.update { it.copy(isScanning = true, scanBanner = null, gmailError = null) }
+            val report = scanCoordinator.scanAllAuthorized(
+                syncCloudGmail = current.cloud.isSignedIn,
+                connectedGmailCount = current.cloud.gmailAccounts.size,
+                defaultCurrency = current.defaultCurrencySymbol
+            )
 
-            val linkedAccounts = current.sources.linkedGmailAccounts
-            val authErrors = mutableListOf<String>()
-            for (email in linkedAccounts) {
-                if (cachedTokensByEmail[email].isNullOrBlank()) {
-                    when (val auth = gmailAuthManager.authorizeAccount(email, activity)) {
-                        is GmailAuthOutcome.Authorized -> {
-                            cachedTokensByEmail[email] = auth.accessToken
-                        }
-                        is GmailAuthOutcome.NeedsResolution -> {
-                            pendingAuthEmail = email
-                            scanPendingAfterGmailAuth = true
-                            internalState.update {
-                                it.copy(
-                                    isScanning = false,
-                                    pendingGmailResolution = auth.pendingIntent
-                                )
-                            }
-                            return@launch
-                        }
-                        is GmailAuthOutcome.NeedsRecoverableIntent -> {
-                            pendingAuthEmail = email
-                            scanPendingAfterGmailAuth = true
-                            internalState.update {
-                                it.copy(
-                                    isScanning = false,
-                                    pendingGmailRecoverableIntent = auth.intent
-                                )
-                            }
-                            return@launch
-                        }
-                        is GmailAuthOutcome.Failed -> {
-                            authErrors.add("$email: ${auth.message}")
-                        }
-                    }
+            report.cloudStatus?.let { status ->
+                internalState.update {
+                    it.copy(
+                        gmailAccounts = status.accounts,
+                        recentSyncJobs = status.recentJobs
+                    )
                 }
             }
 
-            runScanInternal(
-                allInboxMode = current.sources.allInboxScanEnabled,
-                defaultCurrency = current.defaultCurrencySymbol,
-                preScanErrors = authErrors
-            )
+            val sourceText = if (report.sourcesScanned.isEmpty()) "device" else report.sourcesScanned.joinToString(" & ")
+            val summary = when {
+                report.cloudOffline ->
+                    "Offline — showing cached data (scanned local sources)"
+                report.newItemsAdded > 0 ->
+                    "Checked ${report.messagesScanned} items via $sourceText · ${report.newItemsAdded} update(s)"
+                report.messagesScanned > 0 ->
+                    "Checked ${report.messagesScanned} items via $sourceText · Everything up to date"
+                else ->
+                    "No new upcoming payments or COD deliveries found"
+            }
+            val finalText = if (report.gmailErrors.isNotEmpty()) {
+                "$summary (${report.gmailErrors.first()})"
+            } else {
+                summary
+            }
+            prefsRepo.recordScanCompleted(System.currentTimeMillis(), finalText)
+
+            val latestUi = uiState.value
+            val currentTabEmpty = latestUi.activeCountForTab(latestUi.selectedTab) == 0
+            val nextTab = if (report.newItemsAdded > 0 && currentTabEmpty &&
+                latestUi.selectedTab !in report.detectedCategories &&
+                report.detectedCategories.isNotEmpty()
+            ) {
+                report.detectedCategories.first()
+            } else {
+                latestUi.selectedTab
+            }
+
+            internalState.update {
+                it.copy(
+                    selectedTab = nextTab,
+                    isScanning = false,
+                    scanBanner = ScanBannerMessage(
+                        text = finalText,
+                        isWarning = report.gmailErrors.isNotEmpty() || report.cloudOffline
+                    )
+                )
+            }
         }
     }
 
@@ -677,83 +902,6 @@ class DueWiseViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private suspend fun handleGmailTokenObtained(token: String, email: String) {
-        cachedTokensByEmail[email] = token
-        prefsRepo.addLinkedGmailAccount(email)
-        val prefs = prefsRepo.prefsFlow.first()
-        internalState.update {
-            it.copy(
-                isGmailLinking = false,
-                gmailError = null,
-                gmailNeedsSetupGuide = false,
-                scanBanner = ScanBannerMessage("Linked $email (${prefs.linkedGmailAccounts.size} total). Scanning inbox...")
-            )
-        }
-        if (scanPendingAfterGmailAuth) {
-            scanPendingAfterGmailAuth = false
-            internalState.update { it.copy(isScanning = true) }
-            runScanInternal(
-                allInboxMode = prefs.allInboxScanEnabled,
-                defaultCurrency = prefs.defaultCurrencySymbol
-            )
-        }
-    }
-
-    private suspend fun runScanInternal(
-        allInboxMode: Boolean,
-        defaultCurrency: String,
-        preScanErrors: List<String> = emptyList()
-    ) {
-        val linkedAccounts = prefsRepo.prefsFlow.first().linkedGmailAccounts
-        val activeTokens = linkedAccounts.mapNotNull { email ->
-            cachedTokensByEmail[email]?.let { token -> email to token }
-        }.toMap()
-
-        val report = scanCoordinator.scanAllAuthorized(
-            gmailTokensByEmail = activeTokens,
-            allInboxMode = allInboxMode,
-            defaultCurrency = defaultCurrency
-        )
-        val allErrors = preScanErrors + report.gmailErrors
-        val sourceText = if (report.sourcesScanned.isEmpty()) "device" else report.sourcesScanned.joinToString(" & ")
-        val summary = when {
-            report.newItemsAdded > 0 ->
-                "Scanned ${report.messagesScanned} items via $sourceText · ${report.newItemsAdded} new due found"
-            report.messagesScanned > 0 ->
-                "Scanned ${report.messagesScanned} items via $sourceText · Everything up to date"
-            else ->
-                "No upcoming payments or COD deliveries found yet"
-        }
-        val finalText = if (allErrors.isNotEmpty()) {
-            "$summary (${allErrors.first()})"
-        } else {
-            summary
-        }
-        prefsRepo.recordScanCompleted(System.currentTimeMillis(), finalText)
-
-        val currentUi = uiState.value
-        val currentTabEmpty = currentUi.activeCountForTab(currentUi.selectedTab) == 0
-        val nextTab = if (report.newItemsAdded > 0 && currentTabEmpty &&
-            currentUi.selectedTab !in report.detectedCategories &&
-            report.detectedCategories.isNotEmpty()
-        ) {
-            report.detectedCategories.first()
-        } else {
-            currentUi.selectedTab
-        }
-
-        internalState.update {
-            it.copy(
-                selectedTab = nextTab,
-                isScanning = false,
-                scanBanner = ScanBannerMessage(
-                    text = finalText,
-                    isWarning = allErrors.isNotEmpty()
-                )
-            )
-        }
-    }
-
     fun onScanPastedText(rawText: String, sourceLabel: String) {
         viewModelScope.launch {
             val inserted = scanCoordinator.scanPastedText(
@@ -813,7 +961,8 @@ class DueWiseViewModel(application: Application) : AndroidViewModel(application)
                     sourceFingerprint = "manual_${UUID.randomUUID()}"
                 )
             }
-            repository.saveManualOrEditedItem(entity)
+            val saved = repository.saveManualOrEditedItem(entity)
+            cloudSyncRepo.pushEntityEditIfConnected(saved)
             prefsRepo.setDefaultCurrencySymbol(currencySymbol)
             internalState.update {
                 it.copy(
@@ -827,11 +976,12 @@ class DueWiseViewModel(application: Application) : AndroidViewModel(application)
     fun onToggleCompleted(item: DueItemEntity) {
         viewModelScope.launch {
             val nextCompleted = !item.isPaidOrCompleted
-            repository.toggleCompleted(item.id, nextCompleted)
+            val updated = repository.toggleCompletedWithSync(item, nextCompleted)
+            cloudSyncRepo.pushEntityEditIfConnected(updated)
             internalState.update {
                 it.copy(
                     activeSheet = null,
-                    recentlyRemovedItem = if (nextCompleted) item else null
+                    recentlyRemovedItem = if (nextCompleted) updated else null
                 )
             }
         }
@@ -839,7 +989,8 @@ class DueWiseViewModel(application: Application) : AndroidViewModel(application)
 
     fun onDeleteItem(item: DueItemEntity) {
         viewModelScope.launch {
-            repository.deleteById(item.id)
+            val tombstoned = repository.deleteWithSync(item)
+            cloudSyncRepo.pushEntityDeleteIfConnected(tombstoned)
             internalState.update {
                 it.copy(
                     activeSheet = null,
@@ -852,11 +1003,10 @@ class DueWiseViewModel(application: Application) : AndroidViewModel(application)
     fun onUndoLastAction() {
         val item = internalState.value.recentlyRemovedItem ?: return
         viewModelScope.launch {
-            if (item.isPaidOrCompleted) {
-                repository.saveManualOrEditedItem(item)
-            } else {
-                repository.saveManualOrEditedItem(item.copy(isPaidOrCompleted = false))
-            }
+            val restored = repository.restoreUndoneItem(
+                if (item.isPaidOrCompleted) item.copy(isPaidOrCompleted = false) else item
+            )
+            cloudSyncRepo.pushEntityEditIfConnected(restored)
             internalState.update { it.copy(recentlyRemovedItem = null) }
         }
     }
@@ -871,14 +1021,16 @@ class DueWiseViewModel(application: Application) : AndroidViewModel(application)
         val isScanning: Boolean = false,
         val hasSmsPermission: Boolean = false,
         val hasNotificationAccess: Boolean = false,
+        val hasPostNotificationsPermission: Boolean = true,
         val isGmailLinking: Boolean = false,
         val gmailError: String? = null,
-        val gmailNeedsSetupGuide: Boolean = false,
+        val isAuthBusy: Boolean = false,
+        val authError: String? = null,
+        val gmailAccounts: List<GmailAccountDto> = emptyList(),
+        val recentSyncJobs: List<SyncJobDto> = emptyList(),
         val scanBanner: ScanBannerMessage? = null,
         val activeSheet: ActiveSheet? = null,
-        val pendingAccountPickerIntent: Intent? = null,
-        val pendingGmailResolution: PendingIntent? = null,
-        val pendingGmailRecoverableIntent: Intent? = null,
+        val pendingOAuthBrowserUrl: String? = null,
         val recentlyRemovedItem: DueItemEntity? = null
     )
 }

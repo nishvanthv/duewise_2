@@ -15,4 +15,5 @@
 .cxx
 local.properties
 .env
+backend/.env
 debug.keystore

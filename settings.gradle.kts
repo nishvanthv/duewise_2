@@ -25,3 +25,5 @@ dependencyResolutionManagement {
 rootProject.name = "DueWise"
 
 include(":app")
+include(":backend")
+include(":shared:transaction-engine")

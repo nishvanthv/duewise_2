@@ -1,7 +1,9 @@
 package com.example.scanner
 
-import android.util.Base64
-import androidx.core.text.HtmlCompat
+import com.duewise.engine.mime.GmailMimeExtractor
+import com.duewise.engine.models.MimeBody
+import com.duewise.engine.models.MimeHeader
+import com.duewise.engine.models.MimePayload
 import com.example.data.model.ParsedTransactionCandidate
 import com.example.data.model.SourceType
 import com.squareup.moshi.JsonClass
@@ -82,6 +84,10 @@ data class GmailScanOutput(
     val candidates: List<ParsedTransactionCandidate>
 )
 
+@Deprecated(
+    message = "Replaced by backend-managed Gmail sync via CloudSyncRepository.",
+    level = DeprecationLevel.WARNING
+)
 class GmailScanner {
     private val okHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -194,64 +200,15 @@ class GmailScanner {
     }
 
     private fun extractReadableBodies(payload: GmailPayload?): Pair<String, String> {
-        if (payload == null) return "" to ""
-        val plainParts = mutableListOf<String>()
-        val htmlParts = mutableListOf<String>()
-        collectBodyParts(payload, plainParts, htmlParts)
-
-        val joinedPlain = plainParts.joinToString("\n")
-            .replace("\r\n", "\n")
-            .trim()
-        val joinedHtml = htmlParts.joinToString("\n").trim()
-        val cleanedHtml = if (joinedHtml.isNotBlank()) cleanHtmlToReadableText(joinedHtml) else ""
-
-        return when {
-            joinedPlain.isBlank() -> cleanedHtml to ""
-            cleanedHtml.isBlank() -> joinedPlain to ""
-            cleanedHtml.length > joinedPlain.length * 1.3 && joinedPlain.length < 250 -> cleanedHtml to joinedPlain
-            else -> joinedPlain to cleanedHtml
-        }
+        return GmailMimeExtractor.extractReadableBodies(payload?.toEngineMimePayload())
     }
 
-    private fun cleanHtmlToReadableText(rawHtml: String): String {
-        val withoutNoise = rawHtml
-            .replace(Regex("""(?is)<head\b[^>]*>.*?</head>"""), "\n")
-            .replace(Regex("""(?is)<style\b[^>]*>.*?</style>"""), "\n")
-            .replace(Regex("""(?is)<script\b[^>]*>.*?</script>"""), "\n")
-            .replace(Regex("""(?is)<!--.*?-->"""), " ")
-            .replace(Regex("""(?is)<img\b[^>]*>"""), " ")
-            .replace(Regex("""(?i)</(?:tr|p|div|li|h[1-6]|table|section|article)\s*>|<br\s*/?>"""), "\n")
-            .replace(Regex("""(?i)</(?:td|th)\s*>"""), "  ")
-
-        return HtmlCompat.fromHtml(withoutNoise, HtmlCompat.FROM_HTML_MODE_COMPACT)
-            .toString()
-            .replace(Regex("""[\u200B-\u200D\uFEFF\uFFFC]"""), "")
-            .replace("\r\n", "\n")
-            .replace(Regex("""[ \t\u00A0]+"""), " ")
-            .replace(Regex(""" *\n *"""), "\n")
-            .replace(Regex("""\n{3,}"""), "\n\n")
-            .trim()
-    }
-
-    private fun collectBodyParts(
-        payload: GmailPayload,
-        plainOut: MutableList<String>,
-        htmlOut: MutableList<String>
-    ) {
-        val mime = payload.mimeType.orEmpty().lowercase()
-        val data = payload.body?.data
-        if (!data.isNullOrBlank()) {
-            val decoded = runCatching {
-                String(Base64.decode(data, Base64.URL_SAFE or Base64.NO_WRAP))
-            }.getOrNull()
-            if (!decoded.isNullOrBlank()) {
-                when {
-                    mime.contains("text/plain") -> plainOut.add(decoded)
-                    mime.contains("text/html") -> htmlOut.add(decoded)
-                    mime.isBlank() && payload.parts.isNullOrEmpty() -> plainOut.add(decoded)
-                }
-            }
-        }
-        payload.parts?.forEach { part -> collectBodyParts(part, plainOut, htmlOut) }
+    private fun GmailPayload.toEngineMimePayload(): MimePayload {
+        return MimePayload(
+            mimeType = mimeType,
+            headers = headers.orEmpty().map { MimeHeader(it.name, it.value) },
+            body = body?.let { MimeBody(it.data) },
+            parts = parts.orEmpty().map { it.toEngineMimePayload() }
+        )
     }
 }

@@ -1,8 +1,8 @@
 package com.example
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -10,7 +10,6 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -24,6 +23,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.scanner.GmailOAuthCallbackResult
+import com.example.scanner.GmailOAuthCoordinator
 import com.example.ui.DueWiseScreen
 import com.example.ui.DueWiseViewModel
 import com.example.ui.theme.DueWiseTheme
@@ -36,10 +37,12 @@ class MainActivity : ComponentActivity() {
     )
 
     private var pendingSharedPayload by mutableStateOf<SharedEmailPayload?>(null)
+    private var pendingOAuthCallback by mutableStateOf<GmailOAuthCallbackResult?>(null)
+    private var pendingNotificationEvent by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        extractSharePayload(intent)
+        handleIncomingIntent(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb()),
             navigationBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb())
@@ -56,38 +59,16 @@ class MainActivity : ComponentActivity() {
                     viewModel.refreshSourcePermissions()
                 }
 
+                val postNotificationsLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission()
+                ) { _ ->
+                    viewModel.refreshSourcePermissions()
+                }
+
                 val notificationSettingsLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.StartActivityForResult()
                 ) {
                     viewModel.refreshSourcePermissions()
-                }
-
-                val accountPickerLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.StartActivityForResult()
-                ) { result ->
-                    viewModel.onAccountPickedFromManager(
-                        activity = this@MainActivity,
-                        resultOk = result.resultCode == Activity.RESULT_OK,
-                        data = result.data
-                    )
-                }
-
-                val gmailAuthLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.StartIntentSenderForResult()
-                ) { result ->
-                    viewModel.onGmailResolutionResult(
-                        activity = this@MainActivity,
-                        resultOk = result.resultCode == Activity.RESULT_OK,
-                        data = result.data
-                    )
-                }
-
-                val gmailRecoverableLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.StartActivityForResult()
-                ) { result ->
-                    viewModel.onGmailRecoverableResult(
-                        resultOk = result.resultCode == Activity.RESULT_OK
-                    )
                 }
 
                 LaunchedEffect(pendingSharedPayload) {
@@ -99,24 +80,25 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                LaunchedEffect(uiState.pendingAccountPickerIntent) {
-                    val pickerIntent = uiState.pendingAccountPickerIntent ?: return@LaunchedEffect
-                    viewModel.consumePendingAccountPickerIntent()
-                    accountPickerLauncher.launch(pickerIntent)
+                LaunchedEffect(pendingOAuthCallback) {
+                    val callback = pendingOAuthCallback ?: return@LaunchedEffect
+                    pendingOAuthCallback = null
+                    viewModel.onGmailOAuthCallback(callback)
                 }
 
-                LaunchedEffect(uiState.pendingGmailResolution) {
-                    val pending = uiState.pendingGmailResolution ?: return@LaunchedEffect
-                    viewModel.consumePendingGmailResolution()
-                    gmailAuthLauncher.launch(
-                        IntentSenderRequest.Builder(pending.intentSender).build()
+                LaunchedEffect(pendingNotificationEvent) {
+                    val eventType = pendingNotificationEvent ?: return@LaunchedEffect
+                    pendingNotificationEvent = null
+                    viewModel.onNotificationOpened(eventType)
+                }
+
+                LaunchedEffect(uiState.pendingOAuthBrowserUrl) {
+                    val authUrl = uiState.pendingOAuthBrowserUrl ?: return@LaunchedEffect
+                    viewModel.consumePendingOAuthBrowserUrl()
+                    GmailOAuthCoordinator.launchAuthorizationBrowser(
+                        context = this@MainActivity,
+                        authorizationUrl = authUrl
                     )
-                }
-
-                LaunchedEffect(uiState.pendingGmailRecoverableIntent) {
-                    val recoverableIntent = uiState.pendingGmailRecoverableIntent ?: return@LaunchedEffect
-                    viewModel.consumePendingGmailRecoverableIntent()
-                    gmailRecoverableLauncher.launch(recoverableIntent)
                 }
 
                 DisposableEffect(lifecycleOwner) {
@@ -131,11 +113,12 @@ class MainActivity : ComponentActivity() {
 
                 DueWiseScreen(
                     uiState = uiState,
-                    onScanNowClick = { viewModel.onScanNowClick(this@MainActivity) },
-                    onLinkGmailClick = { viewModel.onLinkGmailClick(triggerScanAfter = true) },
+                    onScanNowClick = viewModel::onScanNowClick,
+                    onLinkGmailClick = viewModel::onLinkGmailClick,
                     onTabSelected = viewModel::onTabSelected,
                     onToggleShowCompleted = viewModel::onToggleShowCompleted,
                     onOpenSources = viewModel::openSourcesSheet,
+                    onOpenAccount = viewModel::openAccountSheet,
                     onOpenAddManual = viewModel::openAddSheet,
                     onOpenDetail = viewModel::openDetailSheet,
                     onOpenEdit = viewModel::openEditSheet,
@@ -155,10 +138,22 @@ class MainActivity : ComponentActivity() {
                             Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                         )
                     },
-                    onUnlinkGmailAccount = viewModel::onUnlinkGmailAccount,
-                    onToggleAllInboxScanner = viewModel::onToggleAllInboxScanner,
+                    onRequestPostNotificationsPermission = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            postNotificationsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
+                    onDisconnectGmailAccount = viewModel::onDisconnectGmailAccount,
+                    onToggleAccountAllInbox = viewModel::onToggleAccountAllInbox,
+                    onUpdateNotificationPrefs = viewModel::onUpdateNotificationPreferences,
                     onClearGmailError = viewModel::clearGmailError,
-                    onExtractPastedText = viewModel::onScanPastedText
+                    onExtractPastedText = viewModel::onScanPastedText,
+                    onLogin = viewModel::onLoginClick,
+                    onRegister = viewModel::onRegisterClick,
+                    onSyncCloudNow = viewModel::onSyncCloudNowClick,
+                    onLogout = viewModel::onLogoutClick,
+                    onDeleteAccount = viewModel::onDeleteAccountClick,
+                    onClearAuthError = viewModel::clearAuthError
                 )
             }
         }
@@ -167,19 +162,34 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        extractSharePayload(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun extractSharePayload(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
-        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
-        val sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim()
-        if (sharedText.isNotBlank() || !sharedSubject.isNullOrBlank()) {
-            pendingSharedPayload = SharedEmailPayload(
-                text = sharedText,
-                subject = sharedSubject
-            )
-            intent.action = null
+    private fun handleIncomingIntent(intent: Intent?) {
+        val oauthCallback = GmailOAuthCoordinator.parseCallbackIntent(intent)
+        if (oauthCallback != null) {
+            pendingOAuthCallback = oauthCallback
+            intent?.data = null
+            return
+        }
+
+        val notificationEvent = intent?.getStringExtra("from_notification_event")?.trim()
+        if (!notificationEvent.isNullOrBlank()) {
+            pendingNotificationEvent = notificationEvent
+            intent.removeExtra("from_notification_event")
+            return
+        }
+
+        if (intent?.action == Intent.ACTION_SEND) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+            val sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim()
+            if (sharedText.isNotBlank() || !sharedSubject.isNullOrBlank()) {
+                pendingSharedPayload = SharedEmailPayload(
+                    text = sharedText,
+                    subject = sharedSubject
+                )
+                intent.action = null
+            }
         }
     }
 }

@@ -4,8 +4,10 @@ import com.example.data.local.DueItemRepository
 import com.example.data.model.DueCategory
 import com.example.data.model.ParsedTransactionCandidate
 import com.example.data.model.SourceType
+import com.example.data.remote.GmailSyncStatusResponseDto
+import com.example.data.sync.CloudSyncOutcome
+import com.example.data.sync.CloudSyncRepository
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 
 data class ScanReport(
@@ -13,7 +15,9 @@ data class ScanReport(
     val newItemsAdded: Int,
     val sourcesScanned: List<String>,
     val gmailErrors: List<String> = emptyList(),
-    val detectedCategories: List<DueCategory> = emptyList()
+    val detectedCategories: List<DueCategory> = emptyList(),
+    val cloudStatus: GmailSyncStatusResponseDto? = null,
+    val cloudOffline: Boolean = false
 )
 
 data class SharedScanResult(
@@ -24,15 +28,49 @@ data class SharedScanResult(
         get() = matchedCandidates.firstOrNull()?.category
 }
 
+interface LocalSmsSource {
+    fun hasPermission(): Boolean
+    suspend fun scanInbox(defaultCurrency: String): SmsScanOutput
+}
+
+interface LocalNotificationSource {
+    fun isEnabled(): Boolean
+    suspend fun scanNotifications(defaultCurrency: String): NotificationScanOutput
+}
+
+class SmsScannerAdapter(private val smsScanner: SmsScanner) : LocalSmsSource {
+    override fun hasPermission(): Boolean = smsScanner.hasPermission()
+    override suspend fun scanInbox(defaultCurrency: String): SmsScanOutput =
+        smsScanner.scanInbox(defaultCurrency)
+}
+
+class NotificationScannerAdapter(private val notificationScanner: NotificationScanner) : LocalNotificationSource {
+    override fun isEnabled(): Boolean = notificationScanner.isEnabled()
+    override suspend fun scanNotifications(defaultCurrency: String): NotificationScanOutput =
+        notificationScanner.scanNotifications(defaultCurrency)
+}
+
 class ScanCoordinator(
-    private val smsScanner: SmsScanner,
-    private val notificationScanner: NotificationScanner,
-    private val gmailScanner: GmailScanner,
-    private val repository: DueItemRepository
+    private val smsSource: LocalSmsSource,
+    private val notificationSource: LocalNotificationSource,
+    private val repository: DueItemRepository,
+    private val cloudSyncRepository: CloudSyncRepository? = null
 ) {
+    constructor(
+        smsScanner: SmsScanner,
+        notificationScanner: NotificationScanner,
+        repository: DueItemRepository,
+        cloudSyncRepository: CloudSyncRepository? = null
+    ) : this(
+        smsSource = SmsScannerAdapter(smsScanner),
+        notificationSource = NotificationScannerAdapter(notificationScanner),
+        repository = repository,
+        cloudSyncRepository = cloudSyncRepository
+    )
+
     suspend fun scanAllAuthorized(
-        gmailTokensByEmail: Map<String, String>,
-        allInboxMode: Boolean,
+        syncCloudGmail: Boolean,
+        connectedGmailCount: Int = 0,
         defaultCurrency: String
     ): ScanReport = coroutineScope {
         val sourcesUsed = mutableListOf<String>()
@@ -40,31 +78,22 @@ class ScanCoordinator(
         val allCandidates = mutableListOf<ParsedTransactionCandidate>()
         val gmailErrors = mutableListOf<String>()
 
-        val smsDeferred = if (smsScanner.hasPermission()) {
+        val smsDeferred = if (smsSource.hasPermission()) {
             sourcesUsed.add("SMS")
-            async { smsScanner.scanInbox(defaultCurrency) }
+            async { smsSource.scanInbox(defaultCurrency) }
         } else null
 
-        val notifDeferred = if (notificationScanner.isEnabled()) {
+        val notifDeferred = if (notificationSource.isEnabled()) {
             sourcesUsed.add("Notifications")
-            async { notificationScanner.scanNotifications(defaultCurrency) }
+            async { notificationSource.scanNotifications(defaultCurrency) }
         } else null
 
-        val gmailDeferreds = if (gmailTokensByEmail.isNotEmpty()) {
-            sourcesUsed.add("Gmail (${gmailTokensByEmail.size})")
-            gmailTokensByEmail.entries.map { (email, token) ->
-                async {
-                    email to runCatching {
-                        gmailScanner.scanInbox(
-                            accountEmail = email,
-                            accessToken = token,
-                            allInboxMode = allInboxMode,
-                            defaultCurrency = defaultCurrency
-                        )
-                    }
-                }
-            }
-        } else emptyList()
+        val cloudDeferred = if (syncCloudGmail && cloudSyncRepository != null) {
+            sourcesUsed.add(
+                if (connectedGmailCount > 0) "Gmail Cloud ($connectedGmailCount)" else "DueWise Cloud"
+            )
+            async { cloudSyncRepository.triggerGmailSyncAndPull() }
+        } else null
 
         smsDeferred?.await()?.let { smsOut ->
             totalInspected += smsOut.messagesInspected
@@ -76,26 +105,36 @@ class ScanCoordinator(
             allCandidates.addAll(notifOut.candidates)
         }
 
-        gmailDeferreds.awaitAll().forEach { (email, result) ->
-            result.fold(
-                onSuccess = { gmailOut ->
-                    totalInspected += gmailOut.emailsInspected
-                    allCandidates.addAll(gmailOut.candidates)
-                },
-                onFailure = { err ->
-                    gmailErrors.add("$email: ${err.localizedMessage ?: "sync skipped"}")
-                }
-            )
-        }
+        val localInserted = repository.insertParsedCandidates(allCandidates)
 
-        val insertedCount = repository.insertParsedCandidates(allCandidates)
+        val cloudReport = cloudDeferred?.await()
+        var cloudAdded = 0
+        var cloudOffline = false
+        if (cloudReport != null) {
+            totalInspected += cloudReport.messagesScanned
+            gmailErrors.addAll(cloudReport.accountErrors)
+            when (val outcome = cloudReport.cloudOutcome) {
+                is CloudSyncOutcome.Synced -> {
+                    cloudAdded = outcome.reconcileSummary.upsertedCount
+                }
+                is CloudSyncOutcome.OfflineCached -> {
+                    cloudOffline = true
+                }
+                is CloudSyncOutcome.Failed -> {
+                    gmailErrors.add(outcome.error.message)
+                }
+                is CloudSyncOutcome.NotSignedIn -> Unit
+            }
+        }
 
         ScanReport(
             messagesScanned = totalInspected,
-            newItemsAdded = insertedCount,
+            newItemsAdded = localInserted + cloudAdded,
             sourcesScanned = sourcesUsed,
             gmailErrors = gmailErrors,
-            detectedCategories = allCandidates.map { it.category }.distinct()
+            detectedCategories = allCandidates.map { it.category }.distinct(),
+            cloudStatus = cloudReport?.syncStatus,
+            cloudOffline = cloudOffline
         )
     }
 

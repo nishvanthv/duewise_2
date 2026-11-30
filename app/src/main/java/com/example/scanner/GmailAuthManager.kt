@@ -27,6 +27,10 @@ sealed class GmailAuthOutcome {
     data class Failed(val message: String, val needsAndroidOAuthConfig: Boolean = false) : GmailAuthOutcome()
 }
 
+@Deprecated(
+    message = "Replaced by backend-managed Gmail OAuth via GmailOAuthCoordinator and CloudSyncRepository.",
+    level = DeprecationLevel.WARNING
+)
 class GmailAuthManager(private val appContext: Context) {
 
     private val gmailScope = "https://www.googleapis.com/auth/gmail.readonly"

@@ -1,8 +1,5 @@
 package com.example.ui.components
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,20 +16,25 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.AllInbox
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mail
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PersonRemove
 import androidx.compose.material.icons.outlined.Sms
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -55,19 +57,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.scanner.AppSignatureHelper
+import com.example.data.local.NotificationPrefsState
+import com.example.data.remote.GmailAccountDto
+import com.example.ui.CloudAccountState
 import com.example.ui.SourcePermissionsState
 import com.example.ui.theme.AmberAlert
 import com.example.ui.theme.AmberAlertDim
 import com.example.ui.theme.CoolAsh
+import com.example.ui.theme.CoralOverdue
 import com.example.ui.theme.ElectricLime
 import com.example.ui.theme.ElectricLimeDim
 import com.example.ui.theme.HairlineBorder
@@ -80,20 +83,23 @@ import com.example.ui.theme.SlateOnyx
 @Composable
 fun SourcesBottomSheet(
     sources: SourcePermissionsState,
+    cloud: CloudAccountState,
     onDismiss: () -> Unit,
+    onOpenAccountSheet: () -> Unit,
     onRequestSmsPermission: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
+    onRequestPostNotificationsPermission: () -> Unit,
     onLinkGmail: () -> Unit,
-    onUnlinkGmail: (String) -> Unit,
-    onToggleAllInboxScanner: (Boolean) -> Unit,
+    onDisconnectGmail: (accountId: String, email: String, purgeItems: Boolean) -> Unit,
+    onToggleAccountAllInbox: (accountId: String, enabled: Boolean) -> Unit,
+    onUpdateNotificationPrefs: (NotificationPrefsState) -> Unit,
     onClearGmailError: () -> Unit,
     onOpenPasteText: () -> Unit,
     onScanNow: () -> Unit
 ) {
-    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showSha1Details by remember { mutableStateOf(false) }
-    var copiedSha1 by remember { mutableStateOf(false) }
+    var disconnectTarget by remember { mutableStateOf<GmailAccountDto?>(null) }
+    var purgeItemsOnDisconnect by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -115,9 +121,9 @@ fun SourcesBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Lock,
+                    imageVector = if (cloud.isOnline) Icons.Outlined.CloudDone else Icons.Outlined.CloudOff,
                     contentDescription = null,
-                    tint = ElectricLime,
+                    tint = if (cloud.isOnline) ElectricLime else AmberAlert,
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
@@ -133,6 +139,66 @@ fun SourcesBottomSheet(
                 color = CoolAsh
             )
 
+            // Cloud Account Status Card
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = SlateOnyx,
+                border = BorderStroke(
+                    1.dp,
+                    if (cloud.isSignedIn) ElectricLime.copy(alpha = 0.4f) else HairlineBorder
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AccountCircle,
+                        contentDescription = null,
+                        tint = if (cloud.isSignedIn) ElectricLime else PureMist,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = if (cloud.isSignedIn) {
+                                cloud.displayName?.takeIf { it.isNotBlank() } ?: cloud.userEmail.orEmpty()
+                            } else {
+                                "DueWise Cloud Account"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = PureMist,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (cloud.isSignedIn) {
+                                cloud.userEmail.orEmpty()
+                            } else {
+                                "Sign in to connect multiple Gmail inboxes and enable automatic background sync"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = CoolAsh
+                        )
+                    }
+                    TextButton(
+                        onClick = onOpenAccountSheet,
+                        modifier = Modifier.testTag("sources_account_button")
+                    ) {
+                        Text(
+                            text = if (cloud.isSignedIn) "Manage" else stringResource(R.string.account_sign_in),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ElectricLime
+                        )
+                    }
+                }
+            }
+
             if (!sources.gmailError.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -140,103 +206,43 @@ fun SourcesBottomSheet(
                     border = BorderStroke(1.dp, AmberAlert.copy(alpha = 0.55f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        Icon(
+                            imageVector = Icons.Outlined.ErrorOutline,
+                            contentDescription = "Gmail sync notice",
+                            tint = AmberAlert,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = sources.gmailError,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = PureMist,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onClearGmailError,
+                            modifier = Modifier.minimumInteractiveComponentSize()
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.ErrorOutline,
-                                contentDescription = "Gmail connection notice",
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Dismiss error",
                                 tint = AmberAlert,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(16.dp)
                             )
-                            Text(
-                                text = sources.gmailError,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = PureMist,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = onClearGmailError,
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = "Dismiss error",
-                                    tint = AmberAlert,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-
-                        if (sources.gmailNeedsSetupGuide) {
-                            TextButton(onClick = { showSha1Details = !showSha1Details }) {
-                                Text(
-                                    text = if (showSha1Details) "Hide APK SHA-1 Details" else "View APK Package & SHA-1",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = ElectricLime
-                                )
-                            }
-                        }
-
-                        if (showSha1Details) {
-                            val sha1 = remember(context) { AppSignatureHelper.getAppSha1(context) }
-                            val pkg = remember(context) { context.packageName }
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(end = 6.dp, bottom = 4.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = "Pkg: $pkg",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                                    color = PureMist
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = "SHA-1: $sha1",
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                                        color = PureMist,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    IconButton(
-                                        onClick = {
-                                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                            cb?.setPrimaryClip(ClipData.newPlainText("DueWise SHA-1", sha1))
-                                            copiedSha1 = true
-                                        },
-                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                    ) {
-                                        Icon(
-                                            imageVector = if (copiedSha1) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                                            contentDescription = "Copy SHA-1",
-                                            tint = ElectricLime,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(2.dp))
-
-            // Multi-Account Gmail + All-Inbox Scanner Card
-            val hasLinkedGmail = sources.linkedGmailAccounts.isNotEmpty()
+            // Multi-Account Backend-Managed Gmail Section
+            val connectedAccounts = cloud.gmailAccounts
+            val hasLinkedGmail = connectedAccounts.isNotEmpty()
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = SlateOnyx,
@@ -281,7 +287,7 @@ fun SourcesBottomSheet(
                             )
                             Text(
                                 text = if (hasLinkedGmail) {
-                                    "${sources.linkedGmailAccounts.size} Gmail account${if (sources.linkedGmailAccounts.size == 1) "" else "s"} linked"
+                                    "${connectedAccounts.size} Gmail inbox${if (connectedAccounts.size == 1) "" else "es"} connected"
                                 } else {
                                     stringResource(R.string.gmail_source_desc)
                                 },
@@ -320,43 +326,125 @@ fun SourcesBottomSheet(
                     }
 
                     if (hasLinkedGmail) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            sources.linkedGmailAccounts.forEach { email ->
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            connectedAccounts.forEach { account ->
+                                val needsReauth = account.status == "REAUTH_REQUIRED" ||
+                                    account.tokenStatus == "REVOKED"
+                                val activeJob = cloud.recentSyncJobs.firstOrNull {
+                                    it.gmailAccountId == account.id &&
+                                        (it.status == "RUNNING" || it.status == "PENDING")
+                                }
+
                                 Surface(
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     color = LayeredCharcoal,
-                                    border = BorderStroke(1.dp, HairlineBorder)
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (needsReauth) AmberAlert.copy(alpha = 0.6f) else HairlineBorder
+                                    )
                                 ) {
-                                    Row(
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.CheckCircle,
-                                            contentDescription = null,
-                                            tint = ElectricLime,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = email,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = PureMist,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        IconButton(
-                                            onClick = { onUnlinkGmail(email) },
-                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Outlined.PersonRemove,
-                                                contentDescription = "Unlink $email",
-                                                tint = CoolAsh,
-                                                modifier = Modifier.size(18.dp)
+                                                imageVector = if (needsReauth) {
+                                                    Icons.Outlined.WarningAmber
+                                                } else {
+                                                    Icons.Outlined.CheckCircle
+                                                },
+                                                contentDescription = null,
+                                                tint = if (needsReauth) AmberAlert else ElectricLime,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = account.gmailEmail,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        fontWeight = FontWeight.Medium
+                                                    ),
+                                                    color = PureMist,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                val statusLine = when {
+                                                    activeJob != null ->
+                                                        "Sync ${activeJob.status.lowercase()} (${activeJob.messagesProcessed} msgs, ${activeJob.itemsUpserted} items)"
+                                                    needsReauth ->
+                                                        account.lastErrorMessage ?: "Reconnection required"
+                                                    !account.lastSyncCompletedAt.isNullOrBlank() ->
+                                                        "Last sync: ${account.lastMessagesScanned} msgs · ${account.lastItemsUpserted} updates"
+                                                    else -> "Connected · awaiting first sync"
+                                                }
+                                                Text(
+                                                    text = statusLine,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = if (needsReauth) AmberAlert else CoolAsh,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (needsReauth) {
+                                                TextButton(onClick = onLinkGmail) {
+                                                    Text("Reconnect", color = AmberAlert)
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    purgeItemsOnDisconnect = false
+                                                    disconnectTarget = account
+                                                },
+                                                modifier = Modifier.minimumInteractiveComponentSize()
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.PersonRemove,
+                                                    contentDescription = "Disconnect ${account.gmailEmail}",
+                                                    tint = CoolAsh,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.AllInbox,
+                                                    contentDescription = null,
+                                                    tint = if (account.allInboxScanEnabled) ElectricLime else CoolAsh,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.all_inbox_scanner_title),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = CoolAsh
+                                                )
+                                            }
+                                            Switch(
+                                                checked = account.allInboxScanEnabled,
+                                                onCheckedChange = { checked ->
+                                                    onToggleAccountAllInbox(account.id, checked)
+                                                },
+                                                modifier = Modifier.testTag("all_inbox_switch_${account.id}"),
+                                                colors = SwitchDefaults.colors(
+                                                    checkedThumbColor = ObsidianInk,
+                                                    checkedTrackColor = ElectricLime,
+                                                    uncheckedThumbColor = CoolAsh,
+                                                    uncheckedTrackColor = SlateOnyx
+                                                )
                                             )
                                         }
                                     }
@@ -364,57 +452,87 @@ fun SourcesBottomSheet(
                             }
                         }
                     }
-
-                    // All-Inbox Scanner Toggle
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = LayeredCharcoal,
-                        border = BorderStroke(1.dp, HairlineBorder)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.AllInbox,
-                                contentDescription = null,
-                                tint = if (sources.allInboxScanEnabled) ElectricLime else CoolAsh,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.all_inbox_scanner_title),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = PureMist
-                                )
-                                Text(
-                                    text = stringResource(R.string.all_inbox_scanner_desc),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = CoolAsh
-                                )
-                            }
-                            Switch(
-                                checked = sources.allInboxScanEnabled,
-                                onCheckedChange = onToggleAllInboxScanner,
-                                modifier = Modifier.testTag("all_inbox_scanner_switch"),
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = ObsidianInk,
-                                    checkedTrackColor = ElectricLime,
-                                    uncheckedThumbColor = CoolAsh,
-                                    uncheckedTrackColor = SlateOnyx
-                                )
-                            )
-                        }
-                    }
                 }
             }
 
+            // Notification Preferences Card
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = SlateOnyx,
+                border = BorderStroke(1.dp, HairlineBorder)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Notifications,
+                            contentDescription = null,
+                            tint = if (cloud.hasPostNotificationsPermission) ElectricLime else AmberAlert,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.notifications_section_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = PureMist,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!cloud.hasPostNotificationsPermission) {
+                            TextButton(
+                                onClick = onRequestPostNotificationsPermission,
+                                modifier = Modifier.testTag("enable_push_permission_button")
+                            ) {
+                                Text("Allow", color = ElectricLime)
+                            }
+                        }
+                    }
+                    if (!cloud.hasPostNotificationsPermission) {
+                        Text(
+                            text = stringResource(R.string.notifications_permission_needed),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AmberAlert
+                        )
+                    }
+                    val prefs = cloud.notificationPrefs
+                    NotificationToggleRow(
+                        label = "New bills & subscriptions",
+                        checked = prefs.notifyNewBills,
+                        onCheckedChange = {
+                            onUpdateNotificationPrefs(prefs.copy(notifyNewBills = it))
+                        }
+                    )
+                    NotificationToggleRow(
+                        label = "Upcoming due reminders",
+                        checked = prefs.notifyDueReminders,
+                        onCheckedChange = {
+                            onUpdateNotificationPrefs(prefs.copy(notifyDueReminders = it))
+                        }
+                    )
+                    NotificationToggleRow(
+                        label = "Background sync updates",
+                        checked = prefs.notifySyncUpdates,
+                        onCheckedChange = {
+                            onUpdateNotificationPrefs(prefs.copy(notifySyncUpdates = it))
+                        }
+                    )
+                    NotificationToggleRow(
+                        label = "Gmail reconnection alerts",
+                        checked = prefs.notifyAuthAlerts,
+                        onCheckedChange = {
+                            onUpdateNotificationPrefs(prefs.copy(notifyAuthAlerts = it))
+                        }
+                    )
+                }
+            }
+
+            // Preserved On-Device Sources
             SourceRowCard(
                 icon = Icons.Outlined.Sms,
                 title = stringResource(R.string.sms_source_title),
@@ -476,6 +594,87 @@ fun SourcesBottomSheet(
                 )
             }
         }
+    }
+
+    disconnectTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { disconnectTarget = null },
+            containerColor = LayeredCharcoal,
+            titleContentColor = PureMist,
+            textContentColor = CoolAsh,
+            title = { Text("Disconnect ${target.gmailEmail}?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("DueWise will revoke Google OAuth access and stop syncing this inbox.")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { purgeItemsOnDisconnect = !purgeItemsOnDisconnect }
+                    ) {
+                        Checkbox(
+                            checked = purgeItemsOnDisconnect,
+                            onCheckedChange = { purgeItemsOnDisconnect = it },
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = ElectricLime,
+                                checkmarkColor = ObsidianInk
+                            )
+                        )
+                        Text(
+                            text = "Also remove synced bills from this inbox",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = PureMist
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val account = target
+                        val purge = purgeItemsOnDisconnect
+                        disconnectTarget = null
+                        onDisconnectGmail(account.id, account.gmailEmail, purge)
+                    }
+                ) {
+                    Text("Disconnect", color = CoralOverdue, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { disconnectTarget = null }) {
+                    Text(stringResource(R.string.action_cancel), color = PureMist)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun NotificationToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = CoolAsh
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = ObsidianInk,
+                checkedTrackColor = ElectricLime,
+                uncheckedThumbColor = CoolAsh,
+                uncheckedTrackColor = LayeredCharcoal
+            )
+        )
     }
 }
 

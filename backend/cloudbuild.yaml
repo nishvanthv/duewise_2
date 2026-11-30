@@ -1,0 +1,50 @@
+# Google Cloud Build deployment template for DueWise Backend (Cloud Run)
+# Requires Artifact Registry repository, Cloud SQL instance, Secret Manager secrets,
+# and Cloud KMS key to be provisioned beforehand (see docs/BACKEND_SETUP.md).
+substitutions:
+  _REGION: asia-southeast1
+  _SERVICE_NAME: duewise-backend
+  _AR_REPO: duewise-services
+  _CLOUD_SQL_INSTANCE: ""
+  _RUNTIME_SA: ""
+  _OAUTH_REDIRECT_URI: "https://api.duewise.app/gmail/callback"
+  _APP_OAUTH_REDIRECT_URI: "duewise://oauth/callback"
+  _PUBSUB_TOPIC_NAME: "projects/${PROJECT_ID}/topics/duewise-gmail-events"
+  _INTERNAL_AUTH_AUDIENCE: "https://api.duewise.app"
+  _INTERNAL_ALLOWED_SERVICE_ACCOUNTS: ""
+
+steps:
+  - name: gradle:9.3.1-jdk21
+    entrypoint: gradle
+    args: [":shared:transaction-engine:test", ":backend:test", "--no-daemon"]
+
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - -f
+      - backend/Dockerfile
+      - -t
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_SERVICE_NAME}:$SHORT_SHA
+      - .
+
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - push
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_SERVICE_NAME}:$SHORT_SHA
+
+  - name: gcr.io/google.com/cloudsdktool/cloud-sdk
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - ${_SERVICE_NAME}
+      - --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_SERVICE_NAME}:$SHORT_SHA
+      - --region=${_REGION}
+      - --platform=managed
+      - --service-account=${_RUNTIME_SA}
+      - --add-cloudsql-instances=${_CLOUD_SQL_INSTANCE}
+      - --set-env-vars=APP_ENV=production,GCP_PROJECT_ID=$PROJECT_ID,GCP_SECRET_PROJECT_ID=$PROJECT_ID,GCP_KMS_LOCATION=global,GCP_KMS_KEY_RING=duewise-ring,GCP_KMS_KEY_ID=oauth-token-kek,CLOUD_SQL_CONNECTION_NAME=${_CLOUD_SQL_INSTANCE},GOOGLE_OAUTH_REDIRECT_URI=${_OAUTH_REDIRECT_URI},APP_OAUTH_REDIRECT_URI=${_APP_OAUTH_REDIRECT_URI},PUBSUB_TOPIC_NAME=${_PUBSUB_TOPIC_NAME},WATCH_RENEW_BEFORE_HOURS=48,WATCH_AUTO_REGISTER_ON_SYNC=true,INTERNAL_AUTH_AUDIENCE=${_INTERNAL_AUTH_AUDIENCE},INTERNAL_ALLOWED_SERVICE_ACCOUNTS=${_INTERNAL_ALLOWED_SERVICE_ACCOUNTS}
+      - --set-secrets=DATABASE_USER=duewise-db-user:latest,DATABASE_PASSWORD=duewise-db-password:latest,JWT_SECRET=duewise-jwt-secret:latest,GOOGLE_OAUTH_CLIENT_ID=duewise-google-oauth-client-id:latest,GOOGLE_OAUTH_CLIENT_SECRET=duewise-google-oauth-client-secret:latest
+
+images:
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_SERVICE_NAME}:$SHORT_SHA

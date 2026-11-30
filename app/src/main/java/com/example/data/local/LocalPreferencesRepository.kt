@@ -17,13 +17,21 @@ import java.util.Locale
 
 private val Context.dueWisePrefs: DataStore<Preferences> by preferencesDataStore(name = "duewise_local_prefs")
 
+data class NotificationPrefsState(
+    val notifyNewBills: Boolean = true,
+    val notifyDueReminders: Boolean = true,
+    val notifySyncUpdates: Boolean = false,
+    val notifyAuthAlerts: Boolean = true
+)
+
 data class LocalPrefsState(
     val linkedGmailAccounts: List<String> = emptyList(),
     val allInboxScanEnabled: Boolean = true,
     val lastScanMillis: Long? = null,
     val lastScanSummary: String? = null,
     val defaultCurrencySymbol: String = defaultDeviceCurrencySymbol(),
-    val parserVersion: Int = 0
+    val parserVersion: Int = 0,
+    val notificationPrefs: NotificationPrefsState = NotificationPrefsState()
 )
 
 private fun defaultDeviceCurrencySymbol(): String {
@@ -42,6 +50,10 @@ class LocalPreferencesRepository(private val context: Context) {
         val LAST_SCAN_SUMMARY = stringPreferencesKey("last_scan_summary")
         val DEFAULT_CURRENCY = stringPreferencesKey("default_currency_symbol")
         val PARSER_VERSION = intPreferencesKey("parser_version")
+        val NOTIFY_NEW_BILLS = booleanPreferencesKey("notify_new_bills")
+        val NOTIFY_DUE_REMINDERS = booleanPreferencesKey("notify_due_reminders")
+        val NOTIFY_SYNC_UPDATES = booleanPreferencesKey("notify_sync_updates")
+        val NOTIFY_AUTH_ALERTS = booleanPreferencesKey("notify_auth_alerts")
     }
 
     val prefsFlow: Flow<LocalPrefsState> = context.dueWisePrefs.data.map { prefs ->
@@ -51,7 +63,13 @@ class LocalPreferencesRepository(private val context: Context) {
             lastScanMillis = prefs[Keys.LAST_SCAN_MILLIS],
             lastScanSummary = prefs[Keys.LAST_SCAN_SUMMARY],
             defaultCurrencySymbol = prefs[Keys.DEFAULT_CURRENCY] ?: defaultDeviceCurrencySymbol(),
-            parserVersion = prefs[Keys.PARSER_VERSION] ?: 0
+            parserVersion = prefs[Keys.PARSER_VERSION] ?: 0,
+            notificationPrefs = NotificationPrefsState(
+                notifyNewBills = prefs[Keys.NOTIFY_NEW_BILLS] ?: true,
+                notifyDueReminders = prefs[Keys.NOTIFY_DUE_REMINDERS] ?: true,
+                notifySyncUpdates = prefs[Keys.NOTIFY_SYNC_UPDATES] ?: false,
+                notifyAuthAlerts = prefs[Keys.NOTIFY_AUTH_ALERTS] ?: true
+            )
         )
     }
 
@@ -99,6 +117,15 @@ class LocalPreferencesRepository(private val context: Context) {
     suspend fun setParserVersion(version: Int) {
         context.dueWisePrefs.edit { prefs ->
             prefs[Keys.PARSER_VERSION] = version
+        }
+    }
+
+    suspend fun setNotificationPreferences(updated: NotificationPrefsState) {
+        context.dueWisePrefs.edit { prefs ->
+            prefs[Keys.NOTIFY_NEW_BILLS] = updated.notifyNewBills
+            prefs[Keys.NOTIFY_DUE_REMINDERS] = updated.notifyDueReminders
+            prefs[Keys.NOTIFY_SYNC_UPDATES] = updated.notifySyncUpdates
+            prefs[Keys.NOTIFY_AUTH_ALERTS] = updated.notifyAuthAlerts
         }
     }
 }

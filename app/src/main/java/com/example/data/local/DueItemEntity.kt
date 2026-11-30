@@ -7,11 +7,21 @@ import com.example.data.model.BillingCycle
 import com.example.data.model.DueCategory
 import com.example.data.model.SourceType
 
+enum class SyncState {
+    LOCAL_ONLY,
+    SYNCED,
+    PENDING_UPDATE,
+    PENDING_DELETE,
+    CONFLICT
+}
+
 @Entity(
     tableName = "due_items",
     indices = [
         Index(value = ["sourceFingerprint"], unique = true),
-        Index(value = ["category", "isPaidOrCompleted"])
+        Index(value = ["category", "isPaidOrCompleted"]),
+        Index(value = ["cloudId"]),
+        Index(value = ["syncState"])
     ]
 )
 data class DueItemEntity(
@@ -32,5 +42,12 @@ data class DueItemEntity(
     val referenceKeys: String = "",
     val mergedCount: Int = 1,
     val sourceBadges: String = "",
-    val seenMessageKeys: String = ""
+    val seenMessageKeys: String = "",
+    val cloudId: String? = null,
+    val gmailAccountId: String? = null,
+    val cloudUpdatedAtMillis: Long? = null,
+    val lastSyncedAtMillis: Long? = null,
+    val syncState: SyncState = SyncState.LOCAL_ONLY,
+    val isDeletedLocally: Boolean = false,
+    val conflictNote: String? = null
 )
