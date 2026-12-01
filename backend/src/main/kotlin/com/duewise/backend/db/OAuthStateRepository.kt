@@ -36,7 +36,7 @@ class OAuthStateRepository(private val db: DatabaseFactory) {
         val now = Instant.now()
         val expiresAt = now.plusSeconds(ttlSeconds)
 
-        return db.dbQuery {
+        return db.dbQuery(userId) {
             // Opportunistically remove expired state records for this user
             OAuthStatesTable.deleteWhere {
                 (OAuthStatesTable.userId eq userId) and (OAuthStatesTable.expiresAt less now)
@@ -71,7 +71,7 @@ class OAuthStateRepository(private val db: DatabaseFactory) {
         if (stateToken.isBlank() || stateToken.length > 128) return null
         val now = Instant.now()
 
-        return db.dbQuery {
+        return db.dbQuerySystem {
             val updated = OAuthStatesTable.update(
                 where = {
                     (OAuthStatesTable.state eq stateToken) and
@@ -81,7 +81,7 @@ class OAuthStateRepository(private val db: DatabaseFactory) {
             ) {
                 it[consumedAt] = now
             }
-            if (updated != 1) return@dbQuery null
+            if (updated != 1) return@dbQuerySystem null
 
             OAuthStatesTable
                 .selectAll()

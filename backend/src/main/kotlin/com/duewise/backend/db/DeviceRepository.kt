@@ -41,7 +41,7 @@ class DeviceRepository(private val db: DatabaseFactory) {
         val cleanAppVersion = appVersion.trim().take(32)
         val now = Instant.now()
 
-        return db.dbQuery {
+        return db.dbQuery(userId) {
             val existing = DeviceRegistrationsTable
                 .selectAll()
                 .where { DeviceRegistrationsTable.fcmToken eq cleanToken }
@@ -94,7 +94,7 @@ class DeviceRepository(private val db: DatabaseFactory) {
         fcmToken: String? = null
     ): Int {
         val now = Instant.now()
-        return db.dbQuery {
+        return db.dbQuery(userId) {
             DeviceRegistrationsTable.update(
                 where = {
                     val base = (DeviceRegistrationsTable.userId eq userId) and
@@ -119,7 +119,7 @@ class DeviceRepository(private val db: DatabaseFactory) {
         val clean = fcmToken.trim()
         if (clean.isBlank()) return false
         val now = Instant.now()
-        val updated = db.dbQuery {
+        val updated = db.dbQuery(userId) {
             DeviceRegistrationsTable.update(
                 where = {
                     (DeviceRegistrationsTable.userId eq userId) and
@@ -135,7 +135,7 @@ class DeviceRepository(private val db: DatabaseFactory) {
 
     suspend fun revokeTokenGlobally(fcmToken: String) {
         val now = Instant.now()
-        db.dbQuery {
+        db.dbQuerySystem {
             DeviceRegistrationsTable.update(
                 where = {
                     (DeviceRegistrationsTable.fcmToken eq fcmToken) and
@@ -149,7 +149,7 @@ class DeviceRepository(private val db: DatabaseFactory) {
 
     suspend fun revokeAllForUser(userId: UUID) {
         val now = Instant.now()
-        db.dbQuery {
+        db.dbQuerySystem {
             DeviceRegistrationsTable.update(
                 where = {
                     (DeviceRegistrationsTable.userId eq userId) and
@@ -162,7 +162,7 @@ class DeviceRepository(private val db: DatabaseFactory) {
     }
 
     suspend fun listActiveDevicesForUser(userId: UUID): List<DeviceRegistrationRecord> {
-        return db.dbQuery {
+        return db.dbQuery(userId) {
             DeviceRegistrationsTable
                 .selectAll()
                 .where {

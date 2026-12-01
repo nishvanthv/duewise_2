@@ -45,7 +45,7 @@ class SyncJobRepository(private val db: DatabaseFactory) {
         maxAttempts: Int = 5
     ): SyncJobRecord {
         val now = Instant.now()
-        return db.dbQuery {
+        return db.dbQuery(userId) {
             val existingByKey = SyncJobsTable
                 .selectAll()
                 .where { SyncJobsTable.idempotencyKey eq idempotencyKey }
@@ -108,7 +108,7 @@ class SyncJobRepository(private val db: DatabaseFactory) {
     }
 
     suspend fun getJobById(jobId: UUID): SyncJobRecord? {
-        return db.dbQuery {
+        return db.dbQuerySystem {
             SyncJobsTable
                 .selectAll()
                 .where { SyncJobsTable.id eq jobId }
@@ -118,7 +118,7 @@ class SyncJobRepository(private val db: DatabaseFactory) {
     }
 
     suspend fun listDueRetryJobs(now: Instant = Instant.now(), limit: Int = 25): List<SyncJobRecord> {
-        return db.dbQuery {
+        return db.dbQuerySystem {
             SyncJobsTable
                 .selectAll()
                 .where {
@@ -133,7 +133,7 @@ class SyncJobRepository(private val db: DatabaseFactory) {
 
     suspend fun markRunning(jobId: UUID, accountId: UUID): Int {
         val now = Instant.now()
-        return db.dbQuery {
+        return db.dbQuerySystem {
             val currentAttempt = SyncJobsTable
                 .selectAll()
                 .where { SyncJobsTable.id eq jobId }
@@ -167,7 +167,7 @@ class SyncJobRepository(private val db: DatabaseFactory) {
         itemsUpserted: Int
     ) {
         val now = Instant.now()
-        db.dbQuery {
+        db.dbQuerySystem {
             SyncJobsTable.update({ SyncJobsTable.id eq jobId }) {
                 it[status] = "SUCCEEDED"
                 it[finishedAt] = now
@@ -213,7 +213,7 @@ class SyncJobRepository(private val db: DatabaseFactory) {
         retryMaxSeconds: Long = 900L
     ): Boolean {
         val now = Instant.now()
-        return db.dbQuery {
+        return db.dbQuerySystem {
             val row = SyncJobsTable
                 .selectAll()
                 .where { SyncJobsTable.id eq jobId }
@@ -262,7 +262,7 @@ class SyncJobRepository(private val db: DatabaseFactory) {
         errorMessage: String
     ) {
         val now = Instant.now()
-        db.dbQuery {
+        db.dbQuerySystem {
             SyncJobsTable.update({ SyncJobsTable.id eq jobId }) {
                 it[status] = "FAILED"
                 it[finishedAt] = now
@@ -279,7 +279,7 @@ class SyncJobRepository(private val db: DatabaseFactory) {
     }
 
     suspend fun getKnownMessageIds(accountId: UUID): Set<String> {
-        return db.dbQuery {
+        return db.dbQuerySystem {
             GmailMessageRefsTable
                 .selectAll()
                 .where { GmailMessageRefsTable.gmailAccountId eq accountId }
@@ -291,7 +291,7 @@ class SyncJobRepository(private val db: DatabaseFactory) {
     suspend fun findKnownMessageIds(accountId: UUID, candidateIds: Collection<String>): Set<String> {
         if (candidateIds.isEmpty()) return emptySet()
         val uniqueCandidates = candidateIds.map { it.take(128) }.distinct()
-        return db.dbQuery {
+        return db.dbQuerySystem {
             val found = hashSetOf<String>()
             for (chunk in uniqueCandidates.chunked(500)) {
                 GmailMessageRefsTable
@@ -352,7 +352,7 @@ class SyncJobRepository(private val db: DatabaseFactory) {
     }
 
     suspend fun listRecentJobsForUser(userId: UUID, limit: Int = 20): List<SyncJobRecord> {
-        return db.dbQuery {
+        return db.dbQuery(userId) {
             SyncJobsTable
                 .selectAll()
                 .where { SyncJobsTable.userId eq userId }

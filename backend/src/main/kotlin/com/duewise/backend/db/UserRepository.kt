@@ -30,7 +30,7 @@ class UserRepository(private val db: DatabaseFactory) {
 
     suspend fun findActiveByEmail(rawEmail: String): UserRecord? {
         val normalized = normalizeEmail(rawEmail)
-        return db.dbQuery {
+        return db.dbQuerySystem {
             UsersTable
                 .selectAll()
                 .where { (UsersTable.email eq normalized) and UsersTable.deletedAt.isNull() }
@@ -40,7 +40,7 @@ class UserRepository(private val db: DatabaseFactory) {
     }
 
     suspend fun findActiveById(userId: UUID): UserRecord? {
-        return db.dbQuery {
+        return db.dbQuery(userId) {
             UsersTable
                 .selectAll()
                 .where { (UsersTable.id eq userId) and UsersTable.deletedAt.isNull() }
@@ -60,7 +60,7 @@ class UserRepository(private val db: DatabaseFactory) {
         val now = Instant.now()
         val newId = UUID.randomUUID()
 
-        return db.dbQuery {
+        return db.dbQuerySystem {
             val exists = UsersTable
                 .selectAll()
                 .where { UsersTable.email eq normalized }
@@ -97,7 +97,7 @@ class UserRepository(private val db: DatabaseFactory) {
 
     suspend fun deleteAccountAndPurgeData(userId: UUID): Boolean {
         val now = Instant.now()
-        return db.dbQuery {
+        return db.dbQuery(userId) {
             val activeUser = UsersTable
                 .selectAll()
                 .where { (UsersTable.id eq userId) and UsersTable.deletedAt.isNull() }

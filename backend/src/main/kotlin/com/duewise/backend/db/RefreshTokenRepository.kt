@@ -30,7 +30,7 @@ class RefreshTokenRepository(private val db: DatabaseFactory) {
         val hash = sha256Hex(raw)
         val now = Instant.now()
         val expiresAt = now.plusSeconds(ttlSeconds)
-        db.dbQuery {
+        db.dbQuery(userId) {
             UserRefreshTokensTable.insert {
                 it[id] = UUID.randomUUID()
                 it[UserRefreshTokensTable.userId] = userId
@@ -51,20 +51,20 @@ class RefreshTokenRepository(private val db: DatabaseFactory) {
         val newHash = sha256Hex(newRaw)
         val newExpiresAt = now.plusSeconds(ttlSeconds)
 
-        return db.dbQuery {
+        return db.dbQuerySystem {
             val row = UserRefreshTokensTable
                 .selectAll()
                 .where {
                     (UserRefreshTokensTable.tokenHash eq oldHash) and
                         UserRefreshTokensTable.revokedAt.isNull()
                 }
-                .singleOrNull() ?: return@dbQuery null
+                .singleOrNull() ?: return@dbQuerySystem null
 
             if (row[UserRefreshTokensTable.expiresAt].isBefore(now)) {
                 UserRefreshTokensTable.update({ UserRefreshTokensTable.id eq row[UserRefreshTokensTable.id] }) {
                     it[revokedAt] = now
                 }
-                return@dbQuery null
+                return@dbQuerySystem null
             }
 
             val userId = row[UserRefreshTokensTable.userId]
@@ -76,7 +76,7 @@ class RefreshTokenRepository(private val db: DatabaseFactory) {
                 UserRefreshTokensTable.update({ UserRefreshTokensTable.id eq row[UserRefreshTokensTable.id] }) {
                     it[revokedAt] = now
                 }
-                return@dbQuery null
+                return@dbQuerySystem null
             }
 
             val updatedCount = UserRefreshTokensTable.update(
@@ -87,7 +87,7 @@ class RefreshTokenRepository(private val db: DatabaseFactory) {
             ) {
                 it[revokedAt] = now
             }
-            if (updatedCount != 1) return@dbQuery null
+            if (updatedCount != 1) return@dbQuerySystem null
 
             UserRefreshTokensTable.insert {
                 it[id] = UUID.randomUUID()
@@ -110,7 +110,7 @@ class RefreshTokenRepository(private val db: DatabaseFactory) {
         if (rawToken.isBlank()) return
         val hash = sha256Hex(rawToken.trim())
         val now = Instant.now()
-        db.dbQuery {
+        db.dbQuerySystem {
             UserRefreshTokensTable.update(
                 where = {
                     (UserRefreshTokensTable.tokenHash eq hash) and
@@ -124,7 +124,7 @@ class RefreshTokenRepository(private val db: DatabaseFactory) {
 
     suspend fun revokeAllForUser(userId: UUID) {
         val now = Instant.now()
-        db.dbQuery {
+        db.dbQuery(userId) {
             UserRefreshTokensTable.update(
                 where = {
                     (UserRefreshTokensTable.userId eq userId) and

@@ -73,7 +73,7 @@ class GmailAccountRepository(private val db: DatabaseFactory) {
         }
         val now = Instant.now()
 
-        val accountId = db.dbQuery {
+        val accountId = db.dbQuery(userId) {
             val existing = GmailAccountsTable
                 .selectAll()
                 .where {
@@ -194,7 +194,7 @@ class GmailAccountRepository(private val db: DatabaseFactory) {
     }
 
     suspend fun findActiveForUser(userId: UUID, accountId: UUID): GmailAccountSummary? {
-        return db.dbQuery {
+        return db.dbQuery(userId) {
             val row = GmailAccountsTable
                 .selectAll()
                 .where {
@@ -210,7 +210,7 @@ class GmailAccountRepository(private val db: DatabaseFactory) {
     suspend fun findActiveAccountsByEmail(gmailEmail: String): List<GmailAccountSummary> {
         val normalized = gmailEmail.trim().lowercase(Locale.ROOT)
         if (normalized.isBlank()) return emptyList()
-        return db.dbQuery {
+        return db.dbQuerySystem {
             val rows = GmailAccountsTable
                 .selectAll()
                 .where {
@@ -228,7 +228,7 @@ class GmailAccountRepository(private val db: DatabaseFactory) {
         forceAll: Boolean = false,
         limit: Int = 100
     ): List<GmailAccountSummary> {
-        return db.dbQuery {
+        return db.dbQuerySystem {
             val activeRows = GmailAccountsTable
                 .selectAll()
                 .where {
@@ -257,7 +257,7 @@ class GmailAccountRepository(private val db: DatabaseFactory) {
         historyId: Long?
     ) {
         val now = Instant.now()
-        db.dbQuery {
+        db.dbQuerySystem {
             val existingHistory = GmailSyncStateTable
                 .selectAll()
                 .where { GmailSyncStateTable.gmailAccountId eq accountId }
@@ -280,7 +280,7 @@ class GmailAccountRepository(private val db: DatabaseFactory) {
 
     suspend fun updateWatchError(accountId: UUID, errorMessage: String) {
         val now = Instant.now()
-        db.dbQuery {
+        db.dbQuerySystem {
             GmailSyncStateTable.update({ GmailSyncStateTable.gmailAccountId eq accountId }) {
                 it[watchLastError] = errorMessage.take(512)
                 it[updatedAt] = now
@@ -293,7 +293,7 @@ class GmailAccountRepository(private val db: DatabaseFactory) {
         accountId: UUID,
         encryptor: EnvelopeEncryptor
     ): DecryptedRefreshCredential? {
-        val rowData = db.dbQuery {
+        val rowData = db.dbQuery(userId) {
             val accountRow = GmailAccountsTable
                 .selectAll()
                 .where {
@@ -343,7 +343,7 @@ class GmailAccountRepository(private val db: DatabaseFactory) {
         if (newRefreshToken.isBlank()) return
         val encrypted = encryptor.encrypt(newRefreshToken.toByteArray(StandardCharsets.UTF_8))
         val now = Instant.now()
-        db.dbQuery {
+        db.dbQuerySystem {
             OAuthCredentialsTable.update({ OAuthCredentialsTable.gmailAccountId eq accountId }) {
                 it[encryptedRefreshToken] = encrypted.ciphertext
                 it[encryptedDek] = encrypted.encryptedDek
@@ -363,7 +363,7 @@ class GmailAccountRepository(private val db: DatabaseFactory) {
         errorMessage: String?
     ) {
         val now = Instant.now()
-        db.dbQuery {
+        db.dbQuerySystem {
             OAuthCredentialsTable.update({ OAuthCredentialsTable.gmailAccountId eq accountId }) {
                 it[OAuthCredentialsTable.tokenStatus] = tokenStatus
                 it[updatedAt] = now
@@ -387,7 +387,7 @@ class GmailAccountRepository(private val db: DatabaseFactory) {
         enabled: Boolean
     ): GmailAccountSummary? {
         val now = Instant.now()
-        val updated = db.dbQuery {
+        val updated = db.dbQuery(userId) {
             GmailAccountsTable.update(
                 where = {
                     (GmailAccountsTable.id eq accountId) and
@@ -418,7 +418,7 @@ class GmailAccountRepository(private val db: DatabaseFactory) {
         }.getOrNull()
 
         val now = Instant.now()
-        return db.dbQuery {
+        return db.dbQuery(userId) {
             val accountRow = GmailAccountsTable
                 .selectAll()
                 .where {

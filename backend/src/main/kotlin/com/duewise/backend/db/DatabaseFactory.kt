@@ -59,6 +59,20 @@ class DatabaseFactory(private val config: DatabaseConfig) : AutoCloseable {
         }
     }
 
+    /**
+     * Explicit context for trusted background workers only. Keeping this separate
+     * from user queries prevents an omitted tenant id from silently becoming a
+     * system-scoped query.
+     */
+    suspend fun <T> dbQuerySystem(block: suspend Transaction.() -> T): T {
+        return newSuspendedTransaction(Dispatchers.IO, db = database) {
+            if (isPostgres) {
+                exec("SELECT set_config('app.worker_scope', 'system', true)")
+            }
+            block()
+        }
+    }
+
     fun checkReadiness(): Boolean {
         return runCatching {
             dataSource.connection.use { conn ->

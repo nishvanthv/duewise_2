@@ -86,7 +86,7 @@ class DueItemCloudRepository(
         limit: Int = 100,
         offset: Long = 0L
     ): List<DueItemRecord> {
-        return db.dbQuery {
+        return db.dbQuery(userId) {
             val baseQuery = DueItemsTable
                 .selectAll()
                 .where { DueItemsTable.userId eq userId }
@@ -123,7 +123,7 @@ class DueItemCloudRepository(
         windowStartMs: Long,
         windowEndMs: Long
     ): Map<UUID, Int> {
-        return db.dbQuery {
+        return db.dbQuerySystem {
             DueItemsTable
                 .selectAll()
                 .where {
@@ -139,7 +139,7 @@ class DueItemCloudRepository(
     }
 
     suspend fun getByIdForUser(userId: UUID, itemId: UUID): DueItemRecord? {
-        return db.dbQuery {
+        return db.dbQuery(userId) {
             val row = DueItemsTable
                 .selectAll()
                 .where {
@@ -156,7 +156,7 @@ class DueItemCloudRepository(
 
     suspend fun updateForUser(userId: UUID, itemId: UUID, patch: DueItemPatch): DueItemRecord? {
         val now = Instant.now()
-        val updatedRows = db.dbQuery {
+        val updatedRows = db.dbQuery(userId) {
             DueItemsTable.update(
                 where = {
                     (DueItemsTable.id eq itemId) and
@@ -184,7 +184,7 @@ class DueItemCloudRepository(
 
     suspend fun softDeleteForUser(userId: UUID, itemId: UUID): Boolean {
         val now = Instant.now()
-        val updatedRows = db.dbQuery {
+        val updatedRows = db.dbQuery(userId) {
             DueItemsTable.update(
                 where = {
                     (DueItemsTable.id eq itemId) and
