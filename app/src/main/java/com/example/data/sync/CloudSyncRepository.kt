@@ -328,7 +328,7 @@ class CloudSyncRepository(
 
         var latestStatus: GmailSyncStatusResponseDto? = null
         if (activeJobIds.isNotEmpty()) {
-            repeat(maxStatusPolls) {
+            for (poll in 0 until maxStatusPolls) {
                 delay(pollDelayMs)
                 val statusRes = safeApiCall { api.getGmailSyncStatus() }
                 if (statusRes is ApiResult.Success) {
@@ -336,7 +336,7 @@ class CloudSyncRepository(
                     val stillActive = statusRes.data.recentJobs.any { job ->
                         job.id in activeJobIds && (job.status == "PENDING" || job.status == "RUNNING")
                     }
-                    if (!stillActive) return@repeat
+                    if (!stillActive) break
                 }
             }
         } else {
