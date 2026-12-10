@@ -15,6 +15,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -25,9 +27,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.scanner.GmailOAuthCallbackResult
 import com.example.scanner.GmailOAuthCoordinator
+import com.example.scanner.GoogleSignInCoordinator
 import com.example.ui.DueWiseScreen
 import com.example.ui.DueWiseViewModel
 import com.example.ui.theme.DueWiseTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -52,6 +56,8 @@ class MainActivity : ComponentActivity() {
                 val viewModel: DueWiseViewModel = viewModel()
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val lifecycleOwner = LocalLifecycleOwner.current
+                val coroutineScope = rememberCoroutineScope()
+                val googleSignInCoordinator = remember { GoogleSignInCoordinator(applicationContext) }
 
                 val smsPermissionLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestPermission()
@@ -153,7 +159,16 @@ class MainActivity : ComponentActivity() {
                     onSyncCloudNow = viewModel::onSyncCloudNowClick,
                     onLogout = viewModel::onLogoutClick,
                     onDeleteAccount = viewModel::onDeleteAccountClick,
-                    onClearAuthError = viewModel::clearAuthError
+                    onClearAuthError = viewModel::clearAuthError,
+                    onGoogleSignIn = { currency ->
+                        if (!uiState.cloud.isAuthBusy) {
+                            viewModel.onGoogleSignInStarting()
+                            coroutineScope.launch {
+                                val outcome = googleSignInCoordinator.signInWithGoogle(this@MainActivity)
+                                viewModel.onGoogleSignInOutcome(outcome, currency)
+                            }
+                        }
+                    }
                 )
             }
         }

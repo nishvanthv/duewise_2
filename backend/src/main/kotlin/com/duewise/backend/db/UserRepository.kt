@@ -15,13 +15,20 @@ import java.util.UUID
 data class UserRecord(
     val id: UUID,
     val email: String,
-    val passwordHash: String,
+    val passwordHash: String?,
+    val googleSubject: String? = null,
+    val authProvider: String = "EMAIL",
     val displayName: String?,
     val timezone: String,
     val defaultCurrency: String,
     val createdAt: Instant,
     val updatedAt: Instant,
     val deletedAt: Instant?
+)
+
+data class GoogleUserResolution(
+    val user: UserRecord,
+    val createdNew: Boolean
 )
 
 class DuplicateEmailException(email: String) : RuntimeException("An account with email '$email' already exists.")
@@ -59,6 +66,7 @@ class UserRepository(private val db: DatabaseFactory) {
         val normalized = normalizeEmail(rawEmail)
         val now = Instant.now()
         val newId = UUID.randomUUID()
+        val cleanName = displayName?.trim()?.takeIf { name -> name.isNotEmpty() }?.take(120)
 
         return db.dbQuery {
             val exists = UsersTable
@@ -73,7 +81,9 @@ class UserRepository(private val db: DatabaseFactory) {
                 it[id] = newId
                 it[email] = normalized
                 it[UsersTable.passwordHash] = passwordHash
-                it[UsersTable.displayName] = displayName?.trim()?.takeIf { name -> name.isNotEmpty() }
+                it[UsersTable.googleSubject] = null
+                it[UsersTable.authProvider] = "EMAIL"
+                it[UsersTable.displayName] = cleanName
                 it[UsersTable.timezone] = timezone
                 it[UsersTable.defaultCurrency] = defaultCurrency
                 it[createdAt] = now
@@ -85,12 +95,120 @@ class UserRepository(private val db: DatabaseFactory) {
                 id = newId,
                 email = normalized,
                 passwordHash = passwordHash,
-                displayName = displayName?.trim()?.takeIf { name -> name.isNotEmpty() },
+                googleSubject = null,
+                authProvider = "EMAIL",
+                displayName = cleanName,
                 timezone = timezone,
                 defaultCurrency = defaultCurrency,
                 createdAt = now,
                 updatedAt = now,
                 deletedAt = null
+            )
+        }
+    }
+
+    suspend fun findOrCreateGoogleUser(
+        googleSubject: String,
+        rawVerifiedEmail: String,
+        displayName: String?,
+        timezone: String,
+        defaultCurrency: String
+    ): GoogleUserResolution {
+        val normalizedEmail = normalizeEmail(rawVerifiedEmail)
+        val cleanName = displayName?.trim()?.takeIf { it.isNotEmpty() }?.take(120)
+        val now = Instant.now()
+
+        return db.dbQuery {
+            val existingBySubject = UsersTable
+                .selectAll()
+                .where { (UsersTable.googleSubject eq googleSubject) and UsersTable.deletedAt.isNull() }
+                .singleOrNull()
+                ?.toUserRecord()
+
+            if (existingBySubject != null) {
+                val updatedDisplayName = existingBySubject.displayName ?: cleanName
+                val updatedEmail = if (existingBySubject.email != normalizedEmail) {
+                    val emailTaken = UsersTable
+                        .selectAll()
+                        .where { UsersTable.email eq normalizedEmail }
+                        .any()
+                    if (!emailTaken) normalizedEmail else existingBySubject.email
+                } else {
+                    existingBySubject.email
+                }
+
+                if (updatedDisplayName != existingBySubject.displayName || updatedEmail != existingBySubject.email) {
+                    UsersTable.update({ UsersTable.id eq existingBySubject.id }) {
+                        it[UsersTable.email] = updatedEmail
+                        it[UsersTable.displayName] = updatedDisplayName
+                        it[updatedAt] = now
+                    }
+                    return@dbQuery GoogleUserResolution(
+                        user = existingBySubject.copy(
+                            email = updatedEmail,
+                            displayName = updatedDisplayName,
+                            updatedAt = now
+                        ),
+                        createdNew = false
+                    )
+                }
+
+                return@dbQuery GoogleUserResolution(user = existingBySubject, createdNew = false)
+            }
+
+            val existingByEmail = UsersTable
+                .selectAll()
+                .where { (UsersTable.email eq normalizedEmail) and UsersTable.deletedAt.isNull() }
+                .singleOrNull()
+                ?.toUserRecord()
+
+            if (existingByEmail != null) {
+                val updatedDisplayName = existingByEmail.displayName ?: cleanName
+                UsersTable.update({ UsersTable.id eq existingByEmail.id }) {
+                    it[UsersTable.googleSubject] = googleSubject
+                    it[UsersTable.displayName] = updatedDisplayName
+                    it[updatedAt] = now
+                }
+                return@dbQuery GoogleUserResolution(
+                    user = existingByEmail.copy(
+                        googleSubject = googleSubject,
+                        displayName = updatedDisplayName,
+                        updatedAt = now
+                    ),
+                    createdNew = false
+                )
+            }
+
+            val newId = UUID.randomUUID()
+            UsersTable.insert {
+                it[id] = newId
+                it[email] = normalizedEmail
+                it[passwordHash] = null
+                it[UsersTable.googleSubject] = googleSubject
+                it[authProvider] = "GOOGLE"
+                it[UsersTable.displayName] = cleanName
+                it[UsersTable.timezone] = timezone
+                it[UsersTable.defaultCurrency] = defaultCurrency
+                it[createdAt] = now
+                it[updatedAt] = now
+                it[deletedAt] = null
+            }
+
+            GoogleUserResolution(
+                user = UserRecord(
+                    id = newId,
+                    email = normalizedEmail,
+                    passwordHash = null,
+                    googleSubject = googleSubject,
+                    authProvider = "GOOGLE",
+                    displayName = cleanName,
+                    timezone = timezone,
+                    defaultCurrency = defaultCurrency,
+                    createdAt = now,
+                    updatedAt = now,
+                    deletedAt = null
+                ),
+                createdNew = true
             )
         }
     }
@@ -140,6 +258,7 @@ class UserRepository(private val db: DatabaseFactory) {
             UsersTable.update({ UsersTable.id eq activeUser[UsersTable.id] }) {
                 it[email] = "deleted_${userId}@deleted.duewise.invalid"
                 it[passwordHash] = "!DELETED!"
+                it[googleSubject] = null
                 it[displayName] = null
                 it[deletedAt] = now
                 it[updatedAt] = now
@@ -157,6 +276,8 @@ class UserRepository(private val db: DatabaseFactory) {
             id = this[UsersTable.id],
             email = this[UsersTable.email],
             passwordHash = this[UsersTable.passwordHash],
+            googleSubject = this[UsersTable.googleSubject],
+            authProvider = this[UsersTable.authProvider],
             displayName = this[UsersTable.displayName],
             timezone = this[UsersTable.timezone],
             defaultCurrency = this[UsersTable.defaultCurrency],

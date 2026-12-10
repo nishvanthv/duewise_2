@@ -28,8 +28,10 @@ Never commit `.env` files, OAuth client secrets, JWT signing keys, or database p
 | `GCP_KMS_KEY_RING` | Prod/Staging | — | Cloud KMS KeyRing ID. |
 | `GCP_KMS_KEY_ID` | Prod/Staging | — | Cloud KMS symmetric `ENCRYPT_DECRYPT` key ID (`oauth-token-kek`). |
 | `LOCAL_DEV_AES_KEY_BASE64` | Local only | — | Base64-encoded 32-byte AES-256 key for local testing without GCP KMS (`openssl rand -base64 32`). **Rejected in staging/production.** |
-| `GOOGLE_OAUTH_CLIENT_ID` | Prod/Staging (and OAuth local) | — | Web Application OAuth 2.0 Client ID from Google Cloud Console (never placed in Android source). |
+| `GOOGLE_OAUTH_CLIENT_ID` | Prod/Staging (and OAuth/Google Sign-In) | — | Web Application OAuth 2.0 Client ID from Google Cloud Console (used for Gmail OAuth and backend `POST /auth/google` audience validation; never stores secret on Android). |
 | `GOOGLE_OAUTH_CLIENT_SECRET` | Prod/Staging (and OAuth local) | — | Web Application OAuth 2.0 Client Secret (Secret Manager in prod; never placed in Android source). |
+| `GOOGLE_WEB_CLIENT_ID` | Android build (`:app`) | `""` | Public Google Web OAuth Client ID (same ID as `GOOGLE_OAUTH_CLIENT_ID`) read at Gradle build time into `BuildConfig.GOOGLE_WEB_CLIENT_ID` for Credential Manager. |
+| `DUEWISE_API_BASE_URL` | Android build (`:app`) | `https://api.duewise.app/` | Base HTTPS URL (or `http://10.0.2.2:8080/` in debug emulator) baked into `BuildConfig.DUEWISE_API_BASE_URL`. |
 | `GOOGLE_OAUTH_REDIRECT_URI` | Prod/Staging | `http://localhost:$PORT/gmail/callback` | Authorized backend callback URI registered in Google Cloud Console. **Must be `https://` in staging/production.** |
 | `APP_OAUTH_REDIRECT_URI` | Optional | `duewise://oauth/callback` | Deep-link or HTTPS return URI used after `/gmail/callback` completes (never carries tokens). |
 | `OAUTH_STATE_TTL_SECONDS` | No | `600` | Single-use PKCE `oauth_states` expiration window in seconds (`>= 60`). |

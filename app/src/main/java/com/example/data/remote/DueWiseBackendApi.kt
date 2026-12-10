@@ -17,6 +17,9 @@ interface DueWiseBackendApi {
     @POST("auth/login")
     suspend fun login(@Body request: LoginRequestDto): Response<AuthResponseDto>
 
+    @POST("auth/google")
+    suspend fun googleSignIn(@Body request: GoogleSignInRequestDto): Response<AuthResponseDto>
+
     @POST("auth/refresh")
     suspend fun refreshToken(@Body request: RefreshTokenRequestDto): Response<AuthResponseDto>
 

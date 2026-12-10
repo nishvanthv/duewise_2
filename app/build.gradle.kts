@@ -25,6 +25,13 @@ android {
       .trim()
       .let { if (it.endsWith("/")) it else "$it/" }
     buildConfigField("String", "DUEWISE_API_BASE_URL", "\"$rawApiBaseUrl\"")
+
+    val rawGoogleWebClientId = (
+      System.getenv("GOOGLE_WEB_CLIENT_ID")
+        ?: System.getenv("GOOGLE_OAUTH_CLIENT_ID")
+        ?: ""
+      ).trim()
+    buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$rawGoogleWebClientId\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -92,6 +99,7 @@ secrets {
       "DATABASE_POOL_MAX",
       "DATABASE_URL",
       "DATABASE_USER",
+      "DUEWISE_API_BASE_URL",
       "GCP_KMS_KEY_ID",
       "GCP_KMS_KEY_RING",
       "GCP_KMS_LOCATION",
@@ -100,6 +108,7 @@ secrets {
       "GOOGLE_OAUTH_CLIENT_ID",
       "GOOGLE_OAUTH_CLIENT_SECRET",
       "GOOGLE_OAUTH_REDIRECT_URI",
+      "GOOGLE_WEB_CLIENT_ID",
       "HISTORY_MAX_PAGES",
       "HISTORY_PAGE_SIZE",
       "INTERNAL_ALLOWED_SERVICE_ACCOUNTS",
@@ -165,12 +174,11 @@ dependencies {
   // Uncomment to use Firestore:
   // implementation(libs.firebase.firestore)
 
-  // Uncomment ALL FOUR of the following dependencies together to use Firebase Auth and Google
-  // Sign-In via Credential Manager:
+  // Uncomment to use Firebase Auth:
   // implementation(libs.firebase.auth)
-  // implementation(libs.androidx.credentials)
-  // implementation(libs.androidx.credentials.play.services)
-  // implementation(libs.googleid)
+  implementation(libs.androidx.credentials)
+  implementation(libs.androidx.credentials.play.services)
+  implementation(libs.googleid)
   implementation(libs.play.services.auth)
   // implementation(libs.firebase.appcheck.recaptcha)
   // implementation(libs.firebase.appcheck.debug)

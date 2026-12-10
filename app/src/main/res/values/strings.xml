@@ -25,6 +25,8 @@
     <string name="paste_source_desc">Extract a payment locally from copied mail or receipt text</string>
     <string name="account_sign_in">Sign In</string>
     <string name="account_create">Create Account</string>
+    <string name="account_continue_google">Continue with Google</string>
+    <string name="account_or_email">or use email</string>
     <string name="account_logout">Sign Out</string>
     <string name="account_delete">Delete Account &amp; Cloud Data</string>
     <string name="notifications_section_title">Push &amp; Alert Preferences</string>

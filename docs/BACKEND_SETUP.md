@@ -4,7 +4,8 @@
 - JDK 21 (Temurin / OpenJDK 21)
 - Docker & Docker Compose (for local PostgreSQL 16)
 - Google Cloud SDK (`gcloud`) for Cloud Run, Cloud SQL, KMS, Secret Manager, Pub/Sub, Cloud Scheduler, and Cloud Monitoring
-- A Google Cloud OAuth 2.0 **Web application** client (backend-only) with `https://<backend-domain>/gmail/callback` (and `http://localhost:8080/gmail/callback` for local development) in Authorized Redirect URIs.
+- A Google Cloud OAuth 2.0 **Web application** client (used for backend Gmail OAuth and backend verification of Android Credential Manager Google ID tokens via `POST /auth/google`) with `https://<backend-domain>/gmail/callback` (and `http://localhost:8080/gmail/callback` for local development) in Authorized Redirect URIs.
+- A Google Cloud OAuth 2.0 **Android** client registered with package name `com.aistudio.applet.odwurs` and your APK's SHA-1 signing certificate fingerprint(s) so Google Play Services Credential Manager can issue ID tokens.
 
 ## 2. Local Development Setup
 
@@ -38,6 +39,8 @@
        -H "Content-Type: application/json" \
        -d '{"email":"user@example.com","password":"StrongPassword#2026","timezone":"Asia/Kolkata","defaultCurrency":"₹"}'
      ```
+   - Verify Google Sign-In ID token exchange:
+     `curl -X POST http://localhost:8080/auth/google -H "Content-Type: application/json" -d '{"idToken":"<GOOGLE_ID_TOKEN>","nonce":"<CLIENT_NONCE>","timezone":"Asia/Kolkata","defaultCurrency":"₹"}'`
    - Initiate Gmail OAuth connect (returns Google Consent URL with PKCE S256):
      `curl -H "Authorization: Bearer <TOKEN>" http://localhost:8080/gmail/connect`
    - List connected Gmail accounts:
@@ -50,6 +53,23 @@
      `curl -H "Authorization: Bearer <TOKEN>" http://localhost:8080/due-items`
    - Disconnect, stop Gmail watch (`users.stop`), and revoke token:
      `curl -X DELETE -H "Authorization: Bearer <TOKEN>" http://localhost:8080/gmail/accounts/<ACCOUNT_UUID>`
+
+## 2b. Google Cloud Console Setup for Android Google Sign-In & Gmail OAuth
+
+1. **Configure OAuth Consent Screen (`Google Auth Platform -> Branding / Audience / Data Access`):**
+   - Choose **External** (or Internal for Workspace).
+   - Add scopes: `openid`, `https://www.googleapis.com/auth/userinfo.email`, `https://www.googleapis.com/auth/userinfo.profile`, and `https://www.googleapis.com/auth/gmail.readonly`.
+   - While in **Testing** publishing status, add your test Gmail accounts under **Test users**.
+2. **Create OAuth 2.0 Web Application Client (Client A):**
+   - Authorized Redirect URIs: `http://localhost:8080/gmail/callback` (local) and `https://<YOUR_BACKEND_DOMAIN>/gmail/callback` (Cloud Run).
+   - Set **Client ID** as `GOOGLE_OAUTH_CLIENT_ID` on `:backend` AND as `GOOGLE_WEB_CLIENT_ID` in AI Studio Secrets / Android build environment (`BuildConfig.GOOGLE_WEB_CLIENT_ID`).
+   - Set **Client Secret** ONLY on `:backend` (`GOOGLE_OAUTH_CLIENT_SECRET`). Never place client secrets in `:app`.
+3. **Create OAuth 2.0 Android Client (Client B):**
+   - Application type: **Android**.
+   - Package name: `com.aistudio.applet.odwurs`.
+   - SHA-1 signing fingerprint: obtain from `keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android` for debug builds (and add your upload/Play release SHA-1 before store release).
+4. **Configure Android App Secrets / Env:**
+   - Set `GOOGLE_WEB_CLIENT_ID=<Client A Web Client ID>` and `DUEWISE_API_BASE_URL=<https://your-backend/ or http://10.0.2.2:8080/>` in AI Studio Secrets before building `:app`.
 
 ## 3. Exact Google Cloud Console Setup Steps (Phase 5 — Gmail Watch, Pub/Sub & Scheduler)
 

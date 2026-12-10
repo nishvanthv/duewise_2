@@ -35,6 +35,7 @@ import com.duewise.backend.routes.healthRoutes
 import com.duewise.backend.routes.internalGmailRoutes
 import com.duewise.backend.security.EnvelopeEncryptor
 import com.duewise.backend.security.EnvelopeEncryptorFactory
+import com.duewise.backend.security.GoogleIdTokenVerifier
 import com.duewise.backend.security.GoogleOidcVerifier
 import com.duewise.backend.security.JwtService
 import com.duewise.backend.security.PasswordHasher
@@ -91,6 +92,7 @@ data class BackendServices(
     val passwordHasher: PasswordHasher,
     val jwtService: JwtService,
     val googleOidcVerifier: GoogleOidcVerifier,
+    val googleIdTokenVerifier: GoogleIdTokenVerifier,
     val envelopeEncryptor: EnvelopeEncryptor,
     val httpClient: HttpClient,
     val googleOAuthClient: GoogleOAuthClient,
@@ -135,7 +137,8 @@ data class BackendServices(
             httpClientOverride: HttpClient? = null,
             oauthEndpoints: GoogleOAuthEndpoints = GoogleOAuthEndpoints(),
             gmailBaseUrl: String = "https://gmail.googleapis.com",
-            rateLimiterOverride: GmailRateLimiter? = null
+            rateLimiterOverride: GmailRateLimiter? = null,
+            googleJwksUrl: String = GoogleIdTokenVerifier.DEFAULT_JWKS_URL
         ): BackendServices {
             val dbFactory = DatabaseFactory(config.database)
             val userRepo = UserRepository(dbFactory)
@@ -155,6 +158,11 @@ data class BackendServices(
                 env = config.env,
                 config = config.internalAuth,
                 httpClient = httpClient
+            )
+            val googleIdTokenVerifier = GoogleIdTokenVerifier(
+                oauthConfig = config.googleOAuth,
+                httpClient = httpClient,
+                jwksUrl = googleJwksUrl
             )
             val metricsRegistry = SyncMetricsRegistry()
 
@@ -245,6 +253,7 @@ data class BackendServices(
                 passwordHasher = passwordHasher,
                 jwtService = jwtService,
                 googleOidcVerifier = oidcVerifier,
+                googleIdTokenVerifier = googleIdTokenVerifier,
                 envelopeEncryptor = encryptor,
                 httpClient = httpClient,
                 googleOAuthClient = googleOAuthClient,
@@ -415,7 +424,8 @@ fun Application.configureDueWiseBackend(services: BackendServices) {
             deviceRepository = services.deviceRepository,
             authRateLimiter = services.authRateLimiter,
             syncLockRegistry = services.syncLockRegistry,
-            gmailRateLimiter = services.gmailRateLimiter
+            gmailRateLimiter = services.gmailRateLimiter,
+            googleIdTokenVerifier = services.googleIdTokenVerifier
         )
         deviceRoutes(
             userRepository = services.userRepository,

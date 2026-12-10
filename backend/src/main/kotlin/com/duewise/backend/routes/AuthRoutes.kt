@@ -12,8 +12,11 @@ import com.duewise.backend.gmail.GmailAccessTokenProvider
 import com.duewise.backend.gmail.GmailRateLimiter
 import com.duewise.backend.gmail.GmailWatchService
 import com.duewise.backend.gmail.GoogleOAuthClient
+import com.duewise.backend.gmail.OAuthNotConfiguredException
 import com.duewise.backend.gmail.SyncLockRegistry
 import com.duewise.backend.security.EnvelopeEncryptor
+import com.duewise.backend.security.GoogleIdTokenInvalidException
+import com.duewise.backend.security.GoogleIdTokenVerifier
 import com.duewise.backend.security.JwtService
 import com.duewise.backend.security.PasswordHasher
 import com.duewise.backend.security.SlidingWindowRateLimiter
@@ -49,6 +52,14 @@ data class RegisterRequest(
 data class LoginRequest(
     val email: String,
     val password: String
+)
+
+@Serializable
+data class GoogleSignInRequest(
+    val idToken: String,
+    val nonce: String? = null,
+    val timezone: String = "UTC",
+    val defaultCurrency: String = "₹"
 )
 
 @Serializable
@@ -117,7 +128,8 @@ fun Route.authRoutes(
     deviceRepository: DeviceRepository? = null,
     authRateLimiter: SlidingWindowRateLimiter? = null,
     syncLockRegistry: SyncLockRegistry? = null,
-    gmailRateLimiter: GmailRateLimiter? = null
+    gmailRateLimiter: GmailRateLimiter? = null,
+    googleIdTokenVerifier: GoogleIdTokenVerifier? = null
 ) {
     route("/auth") {
         post("/register") {
@@ -205,7 +217,8 @@ fun Route.authRoutes(
             }
             val user = userRepository.findActiveByEmail(normalizedEmail)
 
-            if (user == null || !passwordHasher.verify(request.password, user.passwordHash)) {
+            val existingHash = user?.passwordHash
+            if (user == null || existingHash == null || !passwordHasher.verify(request.password, existingHash)) {
                 if (user != null) {
                     auditLogRepository.record(
                         userId = user.id,
@@ -214,10 +227,20 @@ fun Route.authRoutes(
                         ipAddress = clientIp
                     )
                 }
-                call.respond(
-                    HttpStatusCode.Unauthorized,
-                    ApiErrorResponse("invalid_credentials", "Invalid email or password.")
-                )
+                if (user != null && existingHash == null) {
+                    call.respond(
+                        HttpStatusCode.Unauthorized,
+                        ApiErrorResponse(
+                            "google_sign_in_required",
+                            "This account uses Google Sign-In. Tap Continue with Google to sign in."
+                        )
+                    )
+                } else {
+                    call.respond(
+                        HttpStatusCode.Unauthorized,
+                        ApiErrorResponse("invalid_credentials", "Invalid email or password.")
+                    )
+                }
                 return@post
             }
 
@@ -232,6 +255,90 @@ fun Route.authRoutes(
             val refresh = refreshTokenRepository?.issueToken(user.id, refreshTokenTtlSeconds)?.rawToken
             call.respond(
                 HttpStatusCode.OK,
+                AuthResponse(
+                    accessToken = token.accessToken,
+                    refreshToken = refresh,
+                    tokenType = token.tokenType,
+                    expiresInSeconds = token.expiresInSeconds,
+                    user = user.toDto()
+                )
+            )
+        }
+
+        post("/google") {
+            val clientIp = call.clientIpAddress()
+            if (!call.checkAuthRateLimit(authRateLimiter, "google:ip:$clientIp")) {
+                return@post
+            }
+            val verifier = googleIdTokenVerifier ?: run {
+                call.respond(
+                    HttpStatusCode.ServiceUnavailable,
+                    ApiErrorResponse(
+                        "google_auth_not_configured",
+                        "Google Sign-In is not configured on the backend."
+                    )
+                )
+                return@post
+            }
+
+            val request = call.receive<GoogleSignInRequest>()
+            val validTimezone = runCatching { ZoneId.of(request.timezone.trim()) }.getOrNull()
+            if (validTimezone == null) {
+                call.respond(
+                    HttpStatusCode.BadRequest,
+                    ApiErrorResponse("invalid_timezone", "Unsupported IANA timezone identifier.")
+                )
+                return@post
+            }
+
+            val verifiedUser = try {
+                verifier.verify(idToken = request.idToken, expectedNonce = request.nonce)
+            } catch (_: OAuthNotConfiguredException) {
+                call.respond(
+                    HttpStatusCode.ServiceUnavailable,
+                    ApiErrorResponse(
+                        "google_auth_not_configured",
+                        "Google OAuth Web Client ID is not configured on the backend."
+                    )
+                )
+                return@post
+            } catch (ex: GoogleIdTokenInvalidException) {
+                call.respond(
+                    HttpStatusCode.Unauthorized,
+                    ApiErrorResponse(
+                        "invalid_google_token",
+                        ex.message ?: "Google ID token verification failed."
+                    )
+                )
+                return@post
+            }
+
+            if (!call.checkAuthRateLimit(authRateLimiter, "google:sub:${verifiedUser.subject}")) {
+                return@post
+            }
+
+            val currency = request.defaultCurrency.trim().take(8).ifBlank { "₹" }
+            val resolution = userRepository.findOrCreateGoogleUser(
+                googleSubject = verifiedUser.subject,
+                rawVerifiedEmail = verifiedUser.email,
+                displayName = verifiedUser.displayName,
+                timezone = validTimezone.id,
+                defaultCurrency = currency
+            )
+            val user = resolution.user
+
+            auditLogRepository.record(
+                userId = user.id,
+                action = if (resolution.createdNew) "USER_GOOGLE_REGISTERED" else "USER_GOOGLE_LOGIN_SUCCESS",
+                actor = "USER",
+                ipAddress = clientIp,
+                metadataJson = AuditLogRepository.buildMetadata("provider" to "GOOGLE")
+            )
+
+            val token = jwtService.issueAccessToken(user.id, user.email)
+            val refresh = refreshTokenRepository?.issueToken(user.id, refreshTokenTtlSeconds)?.rawToken
+            call.respond(
+                if (resolution.createdNew) HttpStatusCode.Created else HttpStatusCode.OK,
                 AuthResponse(
                     accessToken = token.accessToken,
                     refreshToken = refresh,

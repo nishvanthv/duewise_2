@@ -26,6 +26,14 @@ data class LoginRequestDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class GoogleSignInRequestDto(
+    val idToken: String,
+    val nonce: String? = null,
+    val timezone: String = "UTC",
+    val defaultCurrency: String = "₹"
+)
+
+@JsonClass(generateAdapter = true)
 data class RefreshTokenRequestDto(
     val refreshToken: String
 )

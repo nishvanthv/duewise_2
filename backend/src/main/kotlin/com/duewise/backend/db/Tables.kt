@@ -7,7 +7,9 @@ import org.jetbrains.exposed.sql.javatime.timestamp
 object UsersTable : Table("users") {
     val id = uuid("id")
     val email = varchar("email", 320).uniqueIndex()
-    val passwordHash = varchar("password_hash", 120)
+    val passwordHash = varchar("password_hash", 120).nullable()
+    val googleSubject = varchar("google_subject", 128).nullable().uniqueIndex("uq_users_google_subject")
+    val authProvider = varchar("auth_provider", 32)
     val displayName = varchar("display_name", 120).nullable()
     val timezone = varchar("timezone", 64)
     val defaultCurrency = varchar("default_currency", 8)

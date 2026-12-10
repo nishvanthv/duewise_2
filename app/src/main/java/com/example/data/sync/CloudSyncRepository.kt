@@ -16,6 +16,7 @@ import com.example.data.remote.GmailAccountDto
 import com.example.data.remote.GmailSyncStatusResponseDto
 import com.example.data.remote.GmailSyncTriggerRequestDto
 import com.example.data.remote.GmailSyncTriggerResponseDto
+import com.example.data.remote.GoogleSignInRequestDto
 import com.example.data.remote.LoginRequestDto
 import com.example.data.remote.LogoutRequestDto
 import com.example.data.remote.NetworkMonitor
@@ -107,29 +108,56 @@ class CloudSyncRepository(
                 api.login(LoginRequestDto(email = email.trim(), password = password))
             }
         ) {
-            is ApiResult.Success -> {
-                val auth = res.data
-                val existing = sessionManager.currentSession()
-                val sameUser = existing?.userId == auth.user.id
-                if (!sameUser) {
-                    dueItemRepository.deleteCloudBackedItems()
-                }
-                val session = UserSession(
-                    userId = auth.user.id,
-                    email = auth.user.email,
-                    displayName = auth.user.displayName,
-                    timezone = auth.user.timezone,
-                    defaultCurrency = auth.user.defaultCurrency,
-                    accessToken = auth.accessToken,
-                    refreshToken = auth.refreshToken,
-                    expiresAtEpochMs = System.currentTimeMillis() + (auth.expiresInSeconds * 1000L),
-                    lastCloudSyncIso = if (sameUser) existing?.lastCloudSyncIso else null
-                )
-                sessionManager.saveSession(session)
-                ApiResult.Success(session)
-            }
+            is ApiResult.Success -> ApiResult.Success(applyAuthenticatedSession(res.data))
             is ApiResult.Failure -> res
         }
+    }
+
+    suspend fun signInWithGoogle(
+        idToken: String,
+        nonce: String?,
+        timezone: String,
+        defaultCurrency: String
+    ): ApiResult<UserSession> {
+        if (!networkMonitor.isCurrentlyOnline()) {
+            return ApiResult.Failure(offlineException())
+        }
+        return when (
+            val res = safeApiCall {
+                api.googleSignIn(
+                    GoogleSignInRequestDto(
+                        idToken = idToken,
+                        nonce = nonce?.takeIf { it.isNotBlank() },
+                        timezone = timezone,
+                        defaultCurrency = defaultCurrency
+                    )
+                )
+            }
+        ) {
+            is ApiResult.Success -> ApiResult.Success(applyAuthenticatedSession(res.data))
+            is ApiResult.Failure -> res
+        }
+    }
+
+    private suspend fun applyAuthenticatedSession(auth: com.example.data.remote.AuthResponseDto): UserSession {
+        val existing = sessionManager.currentSession()
+        val sameUser = existing?.userId == auth.user.id
+        if (!sameUser) {
+            dueItemRepository.deleteCloudBackedItems()
+        }
+        val session = UserSession(
+            userId = auth.user.id,
+            email = auth.user.email,
+            displayName = auth.user.displayName,
+            timezone = auth.user.timezone,
+            defaultCurrency = auth.user.defaultCurrency,
+            accessToken = auth.accessToken,
+            refreshToken = auth.refreshToken,
+            expiresAtEpochMs = System.currentTimeMillis() + (auth.expiresInSeconds * 1000L),
+            lastCloudSyncIso = if (sameUser) existing?.lastCloudSyncIso else null
+        )
+        sessionManager.saveSession(session)
+        return session
     }
 
     suspend fun logout(clearCloudCachedItems: Boolean = true) {
