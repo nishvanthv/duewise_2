@@ -169,8 +169,8 @@ In `app/src/main/java/com/example/data/sync/CloudSyncRepository.kt` (`triggerGma
 
 ### Verification
 
-- `:backend:test :shared:transaction-engine:test` ? passed; backend tests were rerun after the Google sign-in RLS context fix.
-- `assembleDebug` ? passed using the SDK at `C:\Android\Sdk`.
-- `lint` ? passed with the repository's existing lint warnings.
-- `test` ? 34 of 40 Android unit tests passed. Six Robolectric/Compose tests remain blocked because Robolectric resolves `android-all-instrumented` to a malformed path containing literal `%20` in the Windows user directory; associated SQLite-native failures are downstream of that runtime-loading issue. No tests were disabled.
+- `:backend:test :shared:transaction-engine:test` - passed; backend tests were rerun after the Google sign-in RLS context fix.
+- `assembleDebug` - passed using the SDK at `C:\Android\Sdk`.
+- `lint` - passed with the repository's existing lint warnings.
+- `test` - 34 of 40 Android unit tests passed. Six Robolectric/Compose tests remain blocked because Robolectric resolves `android-all-instrumented` to a malformed path containing literal `%20` in the Windows user directory; associated SQLite-native failures are downstream of that runtime-loading issue. No tests were disabled.
 - The merge parent already had the same Android runtime path issue documented. PostgreSQL integration checks were not run because no PostgreSQL service was provisioned.
