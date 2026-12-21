@@ -9,6 +9,7 @@ import com.duewise.backend.db.AuditLogsTable
 import com.duewise.backend.db.DueItemsTable
 import com.duewise.backend.db.OAuthCredentialsTable
 import com.duewise.backend.gmail.GmailRateLimiter
+import com.duewise.backend.security.EncryptedPayload
 import com.duewise.backend.routes.ApiErrorResponse
 import com.duewise.backend.routes.AuthResponse
 import com.duewise.backend.routes.DueItemsListResponse
@@ -30,7 +31,9 @@ import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.client.request.forms.FormDataContent
 import io.ktor.http.contentType
+import io.ktor.http.formUrlEncode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.testing.testApplication
@@ -197,14 +200,14 @@ class SecurityAuditAndPoCTest {
     fun `PoC - refresh token rotation persists rotated token, historyMaxPages triggers recovery, and concurrent syncs serialize cleanly`() = testApplication {
         val observedRefreshTokens = mutableListOf<String>()
         var historyCalls = 0
-        val billBody1 = "Netflix Monthly Renewal ₹649.00 scheduled on 20 Dec 2026 Ref #NFLX-ROT-1."
-        val billBody2 = "Airtel Fiber Invoice #AIR-TRUNC-2 due ₹999.00 on 22 Dec 2026."
+        val billBody1 = "Netflix subscription will auto-renew on 20 Dec 2026 for ₹649.00 Ref #NFLX-ROT-1."
+        val billBody2 = "Airtel Fiber invoice #AIR-TRUNC-2 due on 22 Dec 2026. Total amount due: ₹999.00."
 
         val mockEngine = MockEngine { request ->
             val url = request.url.toString()
             when {
                 url.startsWith("https://oauth2.googleapis.com/token") -> {
-                    val bodyText = request.body.toByteArray().decodeToString()
+                    val bodyText = (request.body as FormDataContent).formData.formUrlEncode()
                     val rtMatch = Regex("""refresh_token=([^&]+)""").find(bodyText)
                     val usedRefreshToken = rtMatch?.groupValues?.get(1)?.let { java.net.URLDecoder.decode(it, "UTF-8") }
                     if (usedRefreshToken != null) {
@@ -339,22 +342,47 @@ class SecurityAuditAndPoCTest {
 
         // Verify refresh token rotation:
         // First getAccessToken uses "1//initial-refresh" and receives expires_in=1 + "1//rotated-refresh-v2"
-        val t1 = services.tokenProvider.getAccessToken(account.id, forceRefresh = true)
+        val t1 = services.tokenProvider.getAccessToken(userId, account.id, forceRefresh = true)
         assertEquals("ya29.rotated-1", t1)
         val storedAfterRotate = services.databaseFactory.dbQuery {
             OAuthCredentialsTable.selectAll()
                 .where { OAuthCredentialsTable.gmailAccountId eq account.id }
                 .single()[OAuthCredentialsTable.encryptedRefreshToken]
         }
-        assertEquals("1//rotated-refresh-v2", services.envelopeEncryptor.decrypt(storedAfterRotate))
+        val decryptedPayload = services.envelopeEncryptor.decrypt(
+            EncryptedPayload(
+                ciphertext = storedAfterRotate,
+                encryptedDek = services.databaseFactory.dbQuery {
+                    OAuthCredentialsTable.selectAll()
+                        .where { OAuthCredentialsTable.gmailAccountId eq account.id }
+                        .single()[OAuthCredentialsTable.encryptedDek]
+                },
+                iv = services.databaseFactory.dbQuery {
+                    OAuthCredentialsTable.selectAll()
+                        .where { OAuthCredentialsTable.gmailAccountId eq account.id }
+                        .single()[OAuthCredentialsTable.encryptionIv]
+                },
+                keyVersion = services.databaseFactory.dbQuery {
+                    OAuthCredentialsTable.selectAll()
+                        .where { OAuthCredentialsTable.gmailAccountId eq account.id }
+                        .single()[OAuthCredentialsTable.kmsKeyVersion]
+                }
+            )
+        ).decodeToString()
+        assertEquals("1//rotated-refresh-v2", decryptedPayload)
 
         // Second forced refresh must use the rotated token "1//rotated-refresh-v2", not the stale initial token
-        val t2 = services.tokenProvider.getAccessToken(account.id, forceRefresh = true)
+        val t2 = services.tokenProvider.getAccessToken(userId, account.id, forceRefresh = true)
         assertEquals("ya29.rotated-2", t2)
         assertEquals(listOf("1//initial-refresh", "1//rotated-refresh-v2"), observedRefreshTokens)
 
         // Seed baseline historyId and verify historyMaxPages=1 truncation recovers both items via full recovery
-        services.gmailAccountRepository.updateHistoryCheckpoint(account.id, 8000L, "SUCCEEDED", 0, 0)
+        services.gmailAccountRepository.updateWatchSuccess(
+            accountId = account.id,
+            topicName = "projects/test/topics/duewise-gmail-events",
+            expirationAt = Instant.now().plusSeconds(3600),
+            historyId = 8000L
+        )
 
         val webhookPayload = Base64.getEncoder().encodeToString(
             """{"emailAddress":"alice.rot@gmail.com","historyId":9050}""".toByteArray()
@@ -365,7 +393,7 @@ class SecurityAuditAndPoCTest {
         }
         assertEquals(HttpStatusCode.OK, webhookResp.status)
         val wh = webhookResp.body<WebhookResponse>()
-        assertEquals("PROCESSED", wh.status)
+        assertEquals("processed", wh.status)
         assertEquals(1, wh.expiredHistoryRecoveries)
         assertEquals(2, wh.itemsUpserted)
         assertTrue(historyCalls >= 1)

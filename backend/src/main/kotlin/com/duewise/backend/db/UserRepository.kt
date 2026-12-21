@@ -37,7 +37,7 @@ class UserRepository(private val db: DatabaseFactory) {
 
     suspend fun findActiveByEmail(rawEmail: String): UserRecord? {
         val normalized = normalizeEmail(rawEmail)
-        return db.dbQuery {
+        return db.dbQuerySystem {
             UsersTable
                 .selectAll()
                 .where { (UsersTable.email eq normalized) and UsersTable.deletedAt.isNull() }
@@ -47,7 +47,7 @@ class UserRepository(private val db: DatabaseFactory) {
     }
 
     suspend fun findActiveById(userId: UUID): UserRecord? {
-        return db.dbQuery {
+        return db.dbQuery(userId) {
             UsersTable
                 .selectAll()
                 .where { (UsersTable.id eq userId) and UsersTable.deletedAt.isNull() }
@@ -68,7 +68,7 @@ class UserRepository(private val db: DatabaseFactory) {
         val newId = UUID.randomUUID()
         val cleanName = displayName?.trim()?.takeIf { name -> name.isNotEmpty() }?.take(120)
 
-        return db.dbQuery {
+        return db.dbQuerySystem {
             val exists = UsersTable
                 .selectAll()
                 .where { UsersTable.email eq normalized }
@@ -118,7 +118,7 @@ class UserRepository(private val db: DatabaseFactory) {
         val cleanName = displayName?.trim()?.takeIf { it.isNotEmpty() }?.take(120)
         val now = Instant.now()
 
-        return db.dbQuery {
+        return db.dbQuerySystem {
             val existingBySubject = UsersTable
                 .selectAll()
                 .where { (UsersTable.googleSubject eq googleSubject) and UsersTable.deletedAt.isNull() }
@@ -143,7 +143,7 @@ class UserRepository(private val db: DatabaseFactory) {
                         it[UsersTable.displayName] = updatedDisplayName
                         it[updatedAt] = now
                     }
-                    return@dbQuery GoogleUserResolution(
+                    return@dbQuerySystem GoogleUserResolution(
                         user = existingBySubject.copy(
                             email = updatedEmail,
                             displayName = updatedDisplayName,
@@ -153,7 +153,7 @@ class UserRepository(private val db: DatabaseFactory) {
                     )
                 }
 
-                return@dbQuery GoogleUserResolution(user = existingBySubject, createdNew = false)
+                return@dbQuerySystem GoogleUserResolution(user = existingBySubject, createdNew = false)
             }
 
             val existingByEmail = UsersTable
@@ -169,7 +169,7 @@ class UserRepository(private val db: DatabaseFactory) {
                     it[UsersTable.displayName] = updatedDisplayName
                     it[updatedAt] = now
                 }
-                return@dbQuery GoogleUserResolution(
+                return@dbQuerySystem GoogleUserResolution(
                     user = existingByEmail.copy(
                         googleSubject = googleSubject,
                         displayName = updatedDisplayName,
@@ -215,7 +215,7 @@ class UserRepository(private val db: DatabaseFactory) {
 
     suspend fun deleteAccountAndPurgeData(userId: UUID): Boolean {
         val now = Instant.now()
-        return db.dbQuery {
+        return db.dbQuery(userId) {
             val activeUser = UsersTable
                 .selectAll()
                 .where { (UsersTable.id eq userId) and UsersTable.deletedAt.isNull() }
