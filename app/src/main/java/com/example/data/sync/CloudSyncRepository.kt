@@ -356,11 +356,8 @@ class CloudSyncRepository(
 
         var latestStatus: GmailSyncStatusResponseDto? = null
         if (activeJobIds.isNotEmpty()) {
-<<<<<<< HEAD
             // `repeat` cannot be exited with a normal break; using a bounded loop
             // prevents unnecessary status requests after all jobs have completed.
-=======
->>>>>>> origin/main
             for (poll in 0 until maxStatusPolls) {
                 delay(pollDelayMs)
                 val statusRes = safeApiCall { api.getGmailSyncStatus() }

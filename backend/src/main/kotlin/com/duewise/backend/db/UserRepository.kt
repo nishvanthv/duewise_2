@@ -118,7 +118,7 @@ class UserRepository(private val db: DatabaseFactory) {
         val cleanName = displayName?.trim()?.takeIf { it.isNotEmpty() }?.take(120)
         val now = Instant.now()
 
-        return db.dbQuery {
+        return db.dbQuerySystem {
             val existingBySubject = UsersTable
                 .selectAll()
                 .where { (UsersTable.googleSubject eq googleSubject) and UsersTable.deletedAt.isNull() }
@@ -143,7 +143,7 @@ class UserRepository(private val db: DatabaseFactory) {
                         it[UsersTable.displayName] = updatedDisplayName
                         it[updatedAt] = now
                     }
-                    return@dbQuery GoogleUserResolution(
+                    return@dbQuerySystem GoogleUserResolution(
                         user = existingBySubject.copy(
                             email = updatedEmail,
                             displayName = updatedDisplayName,
@@ -153,7 +153,7 @@ class UserRepository(private val db: DatabaseFactory) {
                     )
                 }
 
-                return@dbQuery GoogleUserResolution(user = existingBySubject, createdNew = false)
+                return@dbQuerySystem GoogleUserResolution(user = existingBySubject, createdNew = false)
             }
 
             val existingByEmail = UsersTable
@@ -169,7 +169,7 @@ class UserRepository(private val db: DatabaseFactory) {
                     it[UsersTable.displayName] = updatedDisplayName
                     it[updatedAt] = now
                 }
-                return@dbQuery GoogleUserResolution(
+                return@dbQuerySystem GoogleUserResolution(
                     user = existingByEmail.copy(
                         googleSubject = googleSubject,
                         displayName = updatedDisplayName,

@@ -1,6 +1,5 @@
 # DueWise Implementation Log
 
-<<<<<<< HEAD
 ## 2026-12-01 — Recovery audit and verification
 
 ### Stage
@@ -107,7 +106,6 @@ Configure an Android SDK and PostgreSQL test instance, then run the Android test
 - Run the PostgreSQL-only V5 migration against a real PostgreSQL instance; Docker and PostgreSQL client/server tools are not installed in this workspace.
 - Agree on permanent app identity, launch market, MVP scope, canonical Gmail path, privacy/data-retention policy, and production API/OAuth/Firebase configuration before market-facing work.
 - Complete import UX, product-scope decisions, deployed cloud verification, production signing, and release evidence described in the engineering guide.
-=======
 ## 2026-12-03 — Fix Async Gmail Sync Polling Loop (`CloudSyncRepository`)
 
 ### Root Cause
@@ -157,4 +155,22 @@ In `app/src/main/java/com/example/data/sync/CloudSyncRepository.kt` (`triggerGma
 - `gradle :backend:compileTestKotlin`: **FAIL (pre-existing untouched file)**: 6 pre-existing compiler errors in `backend/src/test/kotlin/com/duewise/backend/SecurityAuditAndPoCTest.kt`; zero errors reported in `GoogleSignInRoutesTest.kt`.
 - GitHub sync: None performed.
 
->>>>>>> origin/main
+## 2026-12-21 - Merge conflict cleanup and PR validation
+
+### Review and fixes
+
+- Inspected merge commit `3ff8625` and both parents (`430551b` and `3b31808`), the complete repository tree, the four reported conflict files, Git tracking/ignore state, Android build configuration, sync repository, and backend user repository.
+- Removed all actual Git conflict markers from `IMPLEMENTATION_LOG.md`, `PROJECT_STATUS.md`, `app/build.gradle.kts`, and `CloudSyncRepository.kt`. A repository-wide marker scan is clean.
+- Kept the polling loop's early exit and backend-managed sync; retained Credential Manager and Google ID dependencies, removed obsolete `play-services-auth`, and preserved the rest of the Android application configuration.
+- Preserved both branches' historical implementation notes and the existing current-status detail.
+- Removed `.android/`, `.vscode/settings.json`, the master-prompt DOCX, and market-readiness PDF from Git tracking without deleting their local copies. Added ignore rules for these local files, keystores, and environment files.
+- Changed the test-only JVM token cipher to use `java.util.Base64`; Android Keystore encryption continues to use Android's API 24-compatible Base64 implementation.
+- Routed Google account lookup/link/create through the explicit system database context because pre-authentication has no tenant ID; this allows the configured FORCE RLS policy to work without weakening tenant-scoped repositories. Updated the database context documentation.
+
+### Verification
+
+- `:backend:test :shared:transaction-engine:test` ? passed; backend tests were rerun after the Google sign-in RLS context fix.
+- `assembleDebug` ? passed using the SDK at `C:\Android\Sdk`.
+- `lint` ? passed with the repository's existing lint warnings.
+- `test` ? 34 of 40 Android unit tests passed. Six Robolectric/Compose tests remain blocked because Robolectric resolves `android-all-instrumented` to a malformed path containing literal `%20` in the Windows user directory; associated SQLite-native failures are downstream of that runtime-loading issue. No tests were disabled.
+- The merge parent already had the same Android runtime path issue documented. PostgreSQL integration checks were not run because no PostgreSQL service was provisioned.

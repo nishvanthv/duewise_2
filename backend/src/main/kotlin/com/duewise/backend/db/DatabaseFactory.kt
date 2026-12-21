@@ -60,9 +60,10 @@ class DatabaseFactory(private val config: DatabaseConfig) : AutoCloseable {
     }
 
     /**
-     * Explicit context for trusted background workers only. Keeping this separate
-     * from user queries prevents an omitted tenant id from silently becoming a
-     * system-scoped query.
+     * Explicit context for trusted system operations, including background workers
+     * and pre-authentication identity resolution. Keeping this separate from
+     * tenant queries prevents an omitted tenant id from silently becoming
+     * system-scoped.
      */
     suspend fun <T> dbQuerySystem(block: suspend Transaction.() -> T): T {
         return newSuspendedTransaction(Dispatchers.IO, db = database) {

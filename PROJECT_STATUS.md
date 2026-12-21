@@ -1,6 +1,5 @@
 # DueWise Project Status
 
-<<<<<<< HEAD
 ## Current status
 
 DueWise is an active multi-module Kotlin project with an Android application, a Ktor backend, and a shared transaction-engine module. The repository is not yet release-ready. The historical audit is dated 2026-12-01; the build and test baseline below was refreshed on 2026-12-21.
@@ -108,7 +107,6 @@ Google OAuth credentials and verification, Gmail restricted-scope approval, Post
 ## Completion estimate
 
 Feature-level completion is approximately **48% verified/implemented**, with the remaining scope concentrated in dedicated financial products, imports, analytics/search, PostgreSQL RLS verification, release signing, and external-service deployment verification. This estimate excludes blocked external setup from completed work.
-=======
 **Last Updated:** 2026-12-06  
 **Architecture Status:** Multi-module Kotlin project preserved (`:app`, `:backend`, `:shared:transaction-engine`).  
 **GitHub Sync:** Not synced / not pushed.
@@ -133,4 +131,5 @@ Feature-level completion is approximately **48% verified/implemented**, with the
   - **Docs**: Updated `docs/BACKEND_SETUP.md`, `docs/ENVIRONMENT_VARIABLES.md`, and `.env.example`.
 - **Previously Applied Fix (`CloudSyncRepository.kt`):**
   - Replaced `repeat(maxStatusPolls)` + `return@repeat` in `triggerGmailSyncAndPull` with `for (poll in 0 until maxStatusPolls)` + `break`.
->>>>>>> origin/main
+
+> Merge review update (2026-12-21): the pushed merge commit `3ff8625` contained conflict markers in four files. These have now been removed, and a repository-wide scan found no remaining actual conflict markers. Backend and shared tests, Android debug assembly, and lint pass. Android unit tests report 34/40 passing; six Robolectric/Compose tests are blocked by the Windows `%20` native-runtime path issue documented in the implementation log. Local `.android/`, `.vscode/`, DOCX, and PDF files were untracked from Git without deleting local copies.
