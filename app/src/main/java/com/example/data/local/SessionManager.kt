@@ -117,12 +117,12 @@ class AesGcmJvmTokenCipher(
             .put(iv)
             .put(encrypted)
             .array()
-        return java.util.Base64.getEncoder().encodeToString(packed)
+        return Base64.encodeToString(packed, Base64.NO_WRAP)
     }
 
     override fun decrypt(ciphertext: String): String? {
         return runCatching {
-            val packed = java.util.Base64.getDecoder().decode(ciphertext)
+            val packed = Base64.decode(ciphertext, Base64.NO_WRAP)
             val buffer = ByteBuffer.wrap(packed)
             val ivLength = buffer.int
             if (ivLength !in 12..16) return null

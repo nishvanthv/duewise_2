@@ -2,7 +2,7 @@
 
 ## Current status
 
-DueWise is an active multi-module Kotlin project with an Android application, a Ktor backend, and a shared transaction-engine module. The repository is not yet release-ready. This status reflects the repository audit and verification performed on 2026-12-01.
+DueWise is an active multi-module Kotlin project with an Android application, a Ktor backend, and a shared transaction-engine module. The repository is not yet release-ready. The historical audit is dated 2026-12-01; the build and test baseline below was refreshed on 2026-12-21.
 
 ## Architecture
 
@@ -17,34 +17,37 @@ DueWise is an active multi-module Kotlin project with an Android application, a 
 - Backend authentication, password hashing, JWT access tokens, refresh-token persistence, rate limiting, health/readiness routes, Flyway migrations, and FCM device registration paths.
 - Shared parsing and deduplication code with regression tests and a parser benchmark test.
 - Android notification access, SMS/share-input entry points, notification scheduling components, account/source settings, and loading/offline/error UI states.
+- Backend-managed Gmail OAuth and synchronization is the canonical Gmail flow; the unused Android direct Gmail/account-manager path has been removed. India/INR is the working MVP default.
 
 ## Partially implemented or not yet demonstrated
 
 - The repository contains dashboard and due-item flows, but the full product scope in the master prompt—subscriptions, loans/EMIs, fixed deposits, deliveries, imports, analytics, search/filtering, data export, and account deletion UX—has not been demonstrated as complete.
 - Gmail production readiness depends on Google OAuth verification, restricted-scope compliance, Pub/Sub, Cloud Scheduler, Cloud KMS, Secret Manager, FCM, and deployed infrastructure.
-- PostgreSQL RLS policies exist and user-facing repository paths now pass tenant context through `DatabaseFactory.dbQuery(userId)`. Trusted worker paths use an explicit `dbQuerySystem()` scope. PostgreSQL integration verification is still pending because no PostgreSQL runtime is available in this environment.
+- PostgreSQL RLS policies now cover user-owned and Gmail-account-linked tables, including users, OAuth credentials, sync state, audit logs, and Pub/Sub events; `FORCE ROW LEVEL SECURITY` is enabled. User-facing repository paths pass tenant context through `DatabaseFactory.dbQuery(userId)` and trusted workers use `dbQuerySystem()`. PostgreSQL integration verification remains pending because PostgreSQL/Docker is unavailable here.
 - Android debug signing is now verified with a locally generated debug keystore. Release signing still requires the user's production keystore and credentials.
 
 ## Build and test baseline
 
 | Area | Result | Evidence |
 | --- | --- | --- |
-| Gradle wrapper | Blocked | Wrapper generation was attempted, but the environment could not validate/download `https://services.gradle.org/distributions/gradle-9.3.1-bin.zip`; only `gradle-wrapper.properties` is tracked. |
+| Gradle wrapper | Restored and verified | `gradlew.bat --version` launched Gradle 9.3.1 from the cached distribution. The wrapper is configured to use the official HTTPS distribution URL. |
 | System Gradle | Blocked | `gradle --version` returned command-not-found. |
-| Shared tests | Passed | `:shared:transaction-engine:test` passed with the cached Gradle 9.3.1 distribution and JDK 11 toolchain. |
-| Backend tests | Passed | `:backend:test` completed successfully; the focused security/synchronization PoC also passed. |
-| Android debug build | Passed | `:app:assembleDebug` passed with Android API 36.1/build-tools 36.0.0; APK generated at `app/build/outputs/apk/debug/app-debug.apk` (21,397,462 bytes). |
-| Android unit tests | Partial | The full run completed 32 tests with 2 failures. The Gmail async polling regression was fixed and its focused test passed. Robolectric remains blocked by a network timeout downloading `android-all-instrumented`. |
+| Shared tests | Passed | `gradlew.bat :shared:transaction-engine:test` succeeded on 2026-12-21; tasks were up-to-date. |
+| Backend tests | Passed | `gradlew.bat :backend:test` succeeded on 2026-12-21; tasks were up-to-date. |
+| Android debug build | Passed | `gradlew.bat :app:assembleDebug` succeeded on 2026-12-21 with Android SDK at `C:\Android\Sdk`; tasks were up-to-date. |
+| Android lint | Passed with warnings | `gradlew.bat :app:lintDebug` completed with 0 errors and 75 warnings. The five initial errors were fixed (notification permission handling and API 24 Base64 compatibility). |
+| Android unit tests | 31 passed, 1 environment failure | `:app:testDebugUnitTest` ran 32 tests. `ExampleRobolectricTest.read string from context` could not load Robolectric's native runtime because it looked for the cached Android jar under a literal `%20` path. The jar exists under the correctly spaced `.m2` path. |
+| Device preview | Not run | ADB started successfully, but `adb devices -l` reported no attached emulator or device. |
 
 Existing untracked `build/` and `bin/` directories are generated artifacts and are now covered by `.gitignore`; they were not deleted.
 
 ## Critical findings
 
-1. Restore a reproducible Gradle entry point by adding the Gradle wrapper files once the distribution can be downloaded or supplied from an approved internal mirror.
-2. Complete the RLS tenant-context design. User-scoped repository calls commonly use `dbQuery()` without a tenant ID, while the PostgreSQL policies depend on `app.current_user_id` unless a controlled worker context is established.
-3. Add/verify integration tests against PostgreSQL with a non-owner application role and `FORCE ROW LEVEL SECURITY` policy appropriate to the deployment model. H2 tests cannot validate PostgreSQL RLS behavior.
-4. Verify all worker routes and repositories use an explicit, narrowly scoped worker context. Never solve RLS failures by making the application role a bypass role or by globally enabling a system scope.
-5. Stabilize build and test execution before expanding product features.
+1. Complete PostgreSQL integration tests against a non-owner, non-bypass application role with `FORCE ROW LEVEL SECURITY`. H2 tests cannot validate PostgreSQL RLS behavior.
+2. Resolve the Robolectric native-runtime path issue and rerun the Android unit suite; 31 of 32 tests passed in the 2026-12-21 run.
+3. Run emulator/device QA. No device was attached during the 2026-12-21 preview check.
+4. Audit worker routes and repositories against the explicit `dbQuerySystem()` scope and PostgreSQL policies.
+5. Complete the product, privacy, production cloud, and release-signing gates listed below before claiming market readiness.
 
 ## External configuration required
 

@@ -20,4 +20,14 @@ Routes must continue to validate authenticated ownership, while database access 
 
 ### Make build reproducibility a prerequisite
 
-No feature is considered verified until it can be built and tested through a reproducible Gradle command. The missing wrapper entry point is therefore a Stage 2 blocker, not a documentation-only issue.
+No feature is considered verified until it can be built and tested through a reproducible Gradle command. The missing wrapper entry point was a Stage 2 blocker and has now been restored.
+
+## 2026 12 21 MVP direction
+
+### Default to India and INR
+
+The working MVP market is India with INR as the default currency. The app's existing rupee defaults are retained; currency remains user-configurable.
+
+### Keep Gmail OAuth and mailbox sync on the backend
+
+The backend PKCE/OAuth and Gmail synchronization flow is canonical. Unused Android AccountManager and direct Gmail REST implementations were removed so OAuth credentials and mailbox access stay on the server path.

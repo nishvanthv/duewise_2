@@ -79,3 +79,30 @@ Configure an Android SDK and PostgreSQL test instance, then run the Android test
 - Run the full backend test suite after the RLS context changes.
 - Add PostgreSQL integration tests with a non-owner/non-bypass role; Docker/PostgreSQL is not available in this environment.
 - Connect CSV preview/import to Android file selection and Room, and add PDF extraction with a supported Android library.
+
+## 2026-12-21 — Readiness baseline and Gradle wrapper
+
+### Completed
+
+- Reviewed the 15-page engineering and market-readiness guide and reconciled its release roadmap with the repository's preservation/preview plan.
+- Generated the Gradle 9.3.1 wrapper from the locally cached distribution after the distribution URL probe was blocked. Restored URL validation and kept the official HTTPS distribution URL in `gradle-wrapper.properties`.
+- Removed the unused Android direct Gmail scanner/account-manager path and its Play Services Auth dependency after confirming backend-managed OAuth/sync as the canonical flow.
+- Extended PostgreSQL RLS migration coverage to the users, audit logs, and notification event tables and enabled `FORCE ROW LEVEL SECURITY` across tenant tables.
+- Recorded India/INR as the working MVP market/default-currency choice.
+- Refreshed `PROJECT_STATUS.md` with current build, test, and device evidence.
+
+### Verification
+
+- `gradlew.bat --version` — passed (Gradle 9.3.1).
+- `gradlew.bat :shared:transaction-engine:test :backend:test :app:assembleDebug` — passed after Gmail cleanup and RLS migration changes; 43 tasks executed and 5 were up-to-date.
+- `gradlew.bat :app:testDebugUnitTest` — 32 tests ran, 31 passed. One Robolectric test failed because its native runtime loader looked for `android-all-instrumented` under a path with `%20` instead of the actual space in the Windows user directory. The artifact exists at the correctly spaced `.m2` path.
+- `gradlew.bat :app:lintDebug :app:assembleDebug` — passed after fixing all five lint errors; lint reports 75 remaining warnings.
+- `adb devices -l` — ADB started, but no emulator or device was attached.
+
+### Remaining work
+
+- Fix the Robolectric path issue and rerun all Android unit tests; perform emulator/device QA.
+- Add PostgreSQL integration tests using `FORCE ROW LEVEL SECURITY` and a non-owner, non-bypass role.
+- Run the PostgreSQL-only V5 migration against a real PostgreSQL instance; Docker and PostgreSQL client/server tools are not installed in this workspace.
+- Agree on permanent app identity, launch market, MVP scope, canonical Gmail path, privacy/data-retention policy, and production API/OAuth/Firebase configuration before market-facing work.
+- Complete import UX, product-scope decisions, deployed cloud verification, production signing, and release evidence described in the engineering guide.

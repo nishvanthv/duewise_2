@@ -21,13 +21,13 @@
 
 3. **Run unit and integration tests (pure-JVM `:shared:transaction-engine` + Ktor/H2/Flyway `:backend`):**
    ```bash
-   gradle :shared:transaction-engine:test :backend:test
+   ./gradlew :shared:transaction-engine:test :backend:test
    ```
 
 4. **Run the Ktor server locally:**
    ```bash
    set -a && source backend/.env && set +a
-   gradle :backend:run
+   ./gradlew :backend:run
    ```
 
 5. **Verify endpoints (Phases 1–5):**

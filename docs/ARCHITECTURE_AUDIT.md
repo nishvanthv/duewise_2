@@ -13,8 +13,7 @@
 - **Scanners & Deterministic Parsing:**
   - `scanner/OnDeviceTransactionParser.kt` (`PARSER_VERSION = 5`) — Pure JVM regex/scoring parser for subscriptions, COD, bills, OTP/promo/settled filtering, sentence-aware amount scoring, due-date extraction, and SHA-256 fingerprinting.
   - `scanner/PaymentDeduplicator.kt` — Pure JVM cross-source deduplication via `TX:`/`ACCT:` keys and normalized sender stems.
-  - `scanner/GmailScanner.kt` — Retrofit Gmail REST client (`messages.list` 30d/90d without pagination, `messages.get`) with `android.util.Base64` and `HtmlCompat.fromHtml`.
-  - `scanner/GmailAuthManager.kt` — Client-side `AccountManager` + `AuthorizationClient` / `GoogleAuthUtil` acquiring short-lived access tokens only.
+- Gmail is accessed through backend-managed OAuth and synchronization. The unused direct Android `GmailScanner` and `GmailAuthManager` implementations were removed on 2026-12-21 to keep mailbox credentials and access on the backend path.
   - `scanner/SmsScanner.kt`, `scanner/NotificationScanner.kt`, `scanner/ScanCoordinator.kt`, `scanner/AppSignatureHelper.kt`.
 - **UI:** `ui/DueWiseViewModel.kt`, `ui/DueWiseScreen.kt`, `ui/FormatUtils.kt`, `ui/components/*`, `ui/theme/*`.
 
