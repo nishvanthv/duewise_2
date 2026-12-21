@@ -23,6 +23,8 @@ import com.example.data.sync.CloudSyncRepository
 import com.example.notifications.NotificationHelper
 import com.example.scanner.GmailOAuthCallbackResult
 import com.example.scanner.GmailOAuthCoordinator
+import com.example.scanner.GoogleSignInCoordinator
+import com.example.scanner.GoogleSignInOutcome
 import com.example.scanner.NotificationScanner
 import com.example.scanner.OnDeviceTransactionParser
 import com.example.scanner.ScanCoordinator
@@ -235,6 +237,7 @@ class DueWiseViewModel(application: Application) : AndroidViewModel(application)
     )
 
     private val smsScanner = SmsScanner(application)
+    private val googleSignInCoordinator = GoogleSignInCoordinator(application)
     private val notificationScanner = NotificationScanner(application, database.capturedNotificationDao())
     private val scanCoordinator = ScanCoordinator(
         smsScanner = smsScanner,
@@ -462,6 +465,67 @@ class DueWiseViewModel(application: Application) : AndroidViewModel(application)
         internalState.update { it.copy(pendingOAuthBrowserUrl = null) }
     }
 
+    fun onGoogleSignInStarting() {
+        internalState.update { it.copy(isAuthBusy = true, authError = null) }
+    }
+
+    fun onGoogleSignInOutcome(
+        outcome: GoogleSignInOutcome,
+        currency: String = uiState.value.defaultCurrencySymbol
+    ) {
+        when (outcome) {
+            is GoogleSignInOutcome.Cancelled -> {
+                internalState.update { it.copy(isAuthBusy = false) }
+            }
+            is GoogleSignInOutcome.NotConfigured -> {
+                internalState.update { it.copy(isAuthBusy = false, authError = outcome.message) }
+            }
+            is GoogleSignInOutcome.Failed -> {
+                internalState.update { it.copy(isAuthBusy = false, authError = outcome.message) }
+            }
+            is GoogleSignInOutcome.Success -> {
+                viewModelScope.launch {
+                    internalState.update { it.copy(isAuthBusy = true, authError = null) }
+                    val tz = TimeZone.getDefault().id.ifBlank { "UTC" }
+                    val cleanCurrency = currency.trim().take(8).ifBlank { "₹" }
+                    when (
+                        val res = cloudSyncRepo.signInWithGoogle(
+                            idToken = outcome.idToken,
+                            nonce = outcome.nonce,
+                            timezone = tz,
+                            defaultCurrency = cleanCurrency
+                        )
+                    ) {
+                        is ApiResult.Success -> {
+                            prefsRepo.setDefaultCurrencySymbol(res.data.defaultCurrency)
+                            val shouldConnectGmail = connectGmailAfterAuth
+                            connectGmailAfterAuth = false
+                            internalState.update {
+                                it.copy(
+                                    isAuthBusy = false,
+                                    authError = null,
+                                    activeSheet = null,
+                                    scanBanner = ScanBannerMessage(
+                                        "Signed in with Google as ${res.data.email}. Syncing cloud records…"
+                                    )
+                                )
+                            }
+                            syncCloudStateSilently()
+                            if (shouldConnectGmail) {
+                                onLinkGmailClick()
+                            }
+                        }
+                        is ApiResult.Failure -> {
+                            internalState.update {
+                                it.copy(isAuthBusy = false, authError = res.error.message)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun onLoginClick(email: String, password: String) {
         if (internalState.value.isAuthBusy) return
         viewModelScope.launch {
@@ -544,6 +608,7 @@ class DueWiseViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             internalState.update { it.copy(isAuthBusy = true, authError = null) }
             cloudSyncRepo.logout(clearCloudCachedItems = true)
+            googleSignInCoordinator.clearCredentialState()
             internalState.update {
                 it.copy(
                     isAuthBusy = false,
@@ -562,6 +627,7 @@ class DueWiseViewModel(application: Application) : AndroidViewModel(application)
             internalState.update { it.copy(isAuthBusy = true, authError = null) }
             when (val res = cloudSyncRepo.deleteAccount()) {
                 is ApiResult.Success -> {
+                    googleSignInCoordinator.clearCredentialState()
                     internalState.update {
                         it.copy(
                             isAuthBusy = false,

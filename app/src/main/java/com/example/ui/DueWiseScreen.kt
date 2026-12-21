@@ -145,7 +145,8 @@ fun DueWiseScreen(
     onSyncCloudNow: () -> Unit,
     onLogout: () -> Unit,
     onDeleteAccount: () -> Unit,
-    onClearAuthError: () -> Unit
+    onClearAuthError: () -> Unit,
+    onGoogleSignIn: (currency: String) -> Unit = {}
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -375,7 +376,8 @@ fun DueWiseScreen(
                 onSyncNow = onSyncCloudNow,
                 onLogout = onLogout,
                 onDeleteAccount = onDeleteAccount,
-                onClearError = onClearAuthError
+                onClearError = onClearAuthError,
+                onGoogleSignIn = onGoogleSignIn
             )
         }
         is ActiveSheet.AddEdit -> {
@@ -1126,7 +1128,8 @@ private fun DueWiseScreenPreview() {
             onSyncCloudNow = {},
             onLogout = {},
             onDeleteAccount = {},
-            onClearAuthError = {}
+            onClearAuthError = {},
+            onGoogleSignIn = {}
         )
     }
 }

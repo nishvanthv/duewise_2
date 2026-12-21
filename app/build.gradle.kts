@@ -25,6 +25,13 @@ android {
       .trim()
       .let { if (it.endsWith("/")) it else "$it/" }
     buildConfigField("String", "DUEWISE_API_BASE_URL", "\"$rawApiBaseUrl\"")
+
+    val rawGoogleWebClientId = (
+      System.getenv("GOOGLE_WEB_CLIENT_ID")
+        ?: System.getenv("GOOGLE_OAUTH_CLIENT_ID")
+        ?: ""
+      ).trim()
+    buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$rawGoogleWebClientId\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -80,7 +87,55 @@ android {
 secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
-  ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.addAll(
+    listOf(
+      "FIREBASE_APPCHECK_DEBUG_TOKEN",
+      "ALLOW_LOCAL_UNVERIFIED_INTERNAL_CALLS",
+      "APP_ENV",
+      "APP_OAUTH_REDIRECT_URI",
+      "BCRYPT_WORK_FACTOR",
+      "CLOUD_SQL_CONNECTION_NAME",
+      "DATABASE_PASSWORD",
+      "DATABASE_POOL_MAX",
+      "DATABASE_URL",
+      "DATABASE_USER",
+      "DUEWISE_API_BASE_URL",
+      "GCP_KMS_KEY_ID",
+      "GCP_KMS_KEY_RING",
+      "GCP_KMS_LOCATION",
+      "GCP_PROJECT_ID",
+      "GCP_SECRET_PROJECT_ID",
+      "GOOGLE_OAUTH_CLIENT_ID",
+      "GOOGLE_OAUTH_CLIENT_SECRET",
+      "GOOGLE_OAUTH_REDIRECT_URI",
+      "GOOGLE_WEB_CLIENT_ID",
+      "HISTORY_MAX_PAGES",
+      "HISTORY_PAGE_SIZE",
+      "INTERNAL_ALLOWED_SERVICE_ACCOUNTS",
+      "INTERNAL_AUTH_AUDIENCE",
+      "INTERNAL_OIDC_JWKS_URL",
+      "JWT_ACCESS_TTL_SECONDS",
+      "JWT_AUDIENCE",
+      "JWT_ISSUER",
+      "JWT_SECRET",
+      "LOCAL_DEV_AES_KEY_BASE64",
+      "LOG_LEVEL",
+      "OAUTH_STATE_TTL_SECONDS",
+      "PUBSUB_TOPIC_NAME",
+      "PUBSUB_VERIFICATION_TOKEN",
+      "RUN_DB_MIGRATIONS",
+      "SERVER_HOST",
+      "SYNC_BATCH_CONCURRENCY",
+      "SYNC_MAX_PAGES_PER_QUERY",
+      "SYNC_MIN_REQUEST_INTERVAL_MS",
+      "SYNC_PAGE_SIZE",
+      "SYNC_RETRY_BASE_SECONDS",
+      "SYNC_RETRY_MAX_SECONDS",
+      "WATCH_AUTO_REGISTER_ON_SYNC",
+      "WATCH_BACKGROUND_RENEWAL_INTERVAL_MINUTES",
+      "WATCH_RENEW_BEFORE_HOURS",
+    )
+  )
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
@@ -119,12 +174,18 @@ dependencies {
   // Uncomment to use Firestore:
   // implementation(libs.firebase.firestore)
 
-  // Uncomment ALL FOUR of the following dependencies together to use Firebase Auth and Google
-  // Sign-In via Credential Manager:
+  // Uncomment to use Firebase Auth:
   // implementation(libs.firebase.auth)
+<<<<<<< HEAD
   // implementation(libs.androidx.credentials)
   // implementation(libs.androidx.credentials.play.services)
   // implementation(libs.googleid)
+=======
+  implementation(libs.androidx.credentials)
+  implementation(libs.androidx.credentials.play.services)
+  implementation(libs.googleid)
+  implementation(libs.play.services.auth)
+>>>>>>> origin/main
   // implementation(libs.firebase.appcheck.recaptcha)
   // implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
