@@ -18,7 +18,9 @@ class AuditLogRepository(private val db: DatabaseFactory) {
         metadataJson: String? = null
     ) {
         val now = Instant.now()
-        db.dbQuery {
+        // Written before a tenant is known (failed sign-ins) and by workers, so it needs
+        // system scope: FORCE ROW LEVEL SECURITY rejects an insert with no scope at all.
+        db.dbQuerySystem {
             AuditLogsTable.insert {
                 it[id] = UUID.randomUUID()
                 it[AuditLogsTable.userId] = userId

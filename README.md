@@ -127,7 +127,7 @@ The repository's `PROJECT_STATUS.md`, last updated **6 December 2026**, records:
 | Android unit + Robolectric suite | 40/40 passed |
 | Shared transaction-engine suite | 18/18 passed |
 | Backend main Kotlin compilation | Passed |
-| Backend test compilation | Failed due to six pre-existing signature mismatches in `SecurityAuditAndPoCTest.kt` |
+| Backend test suite (H2) | Passed on 21 December 2026, per `PROJECT_STATUS.md` |
 
 These are historical recorded results, not a claim that the entire repository was re-tested while this README was written. Re-run the commands above before making a release.
 
@@ -148,11 +148,12 @@ DueWise can process sensitive financial reminders and message content.
 
 ### P0 — Restore a fully green build and test pipeline
 
-- [ ] Fix the six recorded compilation errors in `SecurityAuditAndPoCTest.kt`.
+- [x] Fix the compilation errors in `SecurityAuditAndPoCTest.kt`.
 - [ ] Run the complete backend test suite, not just backend main-source compilation.
 - [ ] Run all Android, shared-engine, and backend tests in CI on every pull request.
 - [ ] Re-run the full test matrix from a clean checkout and update `PROJECT_STATUS.md`.
-- [ ] Verify migrations against a clean PostgreSQL database and an existing upgraded database.
+- [x] Verify migrations and row-level security against a clean PostgreSQL 16 database (`backend/scripts/verify_postgres.sh`).
+- [ ] Verify migrations against an existing upgraded database.
 
 ### P1 — Verify integrations end-to-end
 

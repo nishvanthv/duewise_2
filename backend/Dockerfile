@@ -7,6 +7,8 @@ COPY gradle ./gradle
 COPY shared/transaction-engine ./shared/transaction-engine
 COPY backend ./backend
 
+# The Android module is not copied into this image, and Gradle 9 rejects missing module folders.
+RUN sed -i '/include(":app")/d' settings.gradle.kts
 RUN gradle :backend:installDist --no-daemon
 
 FROM eclipse-temurin:21-jre-alpine AS runtime
