@@ -20,7 +20,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - run: chmod +x gradlew
       - run: ./gradlew :shared:transaction-engine:test :backend:test
-      - run: ./gradlew :app:testDebugUnitTest :app:assembleDebug
+      # debug.keystore is git-ignored; this throwaway one uses Android's public debug credentials.
+      - name: Create a throwaway debug keystore
+        run: >-
+          keytool -genkeypair -keystore debug.keystore -storepass android -keypass android
+          -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 1 -dname "CN=Android Debug"
+      - run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --continue
 
   postgres:
     name: Migrations and row-level security on PostgreSQL
