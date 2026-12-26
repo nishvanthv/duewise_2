@@ -21,7 +21,7 @@ class MonitoringRepository(private val db: DatabaseFactory) {
         watchRenewThreshold: Instant,
         eventLookbackStart: Instant = Instant.now().minusSeconds(86_400L)
     ): FleetHealthSnapshot {
-        return db.dbQuery {
+        return db.dbQuerySystem {
             val activeAccounts = GmailAccountsTable
                 .selectAll()
                 .where { GmailAccountsTable.disconnectedAt.isNull() }

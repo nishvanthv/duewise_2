@@ -2,9 +2,23 @@ package com.duewise.backend
 
 import com.duewise.backend.db.DatabaseFactory
 import org.junit.Test
+import java.io.File
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class FlywayMigrationTest {
+
+    /** PostgreSQL loads both folders, but H2 loads only the first, so H2 tests cannot see a clash. */
+    @Test
+    fun `migration versions are unique across the shared and PostgreSQL folders`() {
+        val root = File("src/main/resources/db")
+        val versions = listOf("migration", "migration_postgres")
+            .flatMap { File(root, it).listFiles().orEmpty().toList() }
+            .filter { it.extension == "sql" }
+            .map { it.name.substringBefore("__") }
+        assertTrue(versions.isNotEmpty(), "No migrations found under ${root.absolutePath}")
+        assertEquals(versions.distinct().sorted(), versions.sorted())
+    }
 
     @Test
     fun `flyway V1 migration creates all required tables and constraints`() {

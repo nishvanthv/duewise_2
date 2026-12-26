@@ -35,7 +35,7 @@ class NotificationEventRepository(private val db: DatabaseFactory) {
         val cleanEmail = gmailEmail.trim().lowercase(Locale.ROOT).take(320)
         val now = Instant.now()
 
-        return db.dbQuery {
+        return db.dbQuerySystem {
             val existing = NotificationEventsTable
                 .selectAll()
                 .where { NotificationEventsTable.pubsubMessageId eq cleanMsgId }
@@ -57,10 +57,10 @@ class NotificationEventRepository(private val db: DatabaseFactory) {
                     }
                 }.isSuccess
                 if (inserted) {
-                    return@dbQuery NotificationClaimResult(NotificationClaimStatus.CLAIMED_NEW, 1)
+                    return@dbQuerySystem NotificationClaimResult(NotificationClaimStatus.CLAIMED_NEW, 1)
                 }
                 // Concurrent delivery raced on unique pubsub_message_id -> treat as duplicate
-                return@dbQuery NotificationClaimResult(NotificationClaimStatus.DUPLICATE_IGNORED, 1)
+                return@dbQuerySystem NotificationClaimResult(NotificationClaimStatus.DUPLICATE_IGNORED, 1)
             }
 
             val currentStatus = existing[NotificationEventsTable.status]
@@ -78,7 +78,7 @@ class NotificationEventRepository(private val db: DatabaseFactory) {
                     it[errorDetail] = null
                 }
                 if (updated == 1) {
-                    return@dbQuery NotificationClaimResult(NotificationClaimStatus.CLAIMED_RETRY, nextAttempts)
+                    return@dbQuerySystem NotificationClaimResult(NotificationClaimStatus.CLAIMED_RETRY, nextAttempts)
                 }
             }
 
@@ -88,7 +88,7 @@ class NotificationEventRepository(private val db: DatabaseFactory) {
 
     suspend fun markProcessed(pubsubMessageId: String, detail: String? = null) {
         val now = Instant.now()
-        db.dbQuery {
+        db.dbQuerySystem {
             NotificationEventsTable.update({ NotificationEventsTable.pubsubMessageId eq pubsubMessageId.take(160) }) {
                 it[status] = "PROCESSED"
                 it[processedAt] = now
@@ -99,7 +99,7 @@ class NotificationEventRepository(private val db: DatabaseFactory) {
 
     suspend fun markIgnored(pubsubMessageId: String, reason: String) {
         val now = Instant.now()
-        db.dbQuery {
+        db.dbQuerySystem {
             NotificationEventsTable.update({ NotificationEventsTable.pubsubMessageId eq pubsubMessageId.take(160) }) {
                 it[status] = "IGNORED"
                 it[processedAt] = now
@@ -110,7 +110,7 @@ class NotificationEventRepository(private val db: DatabaseFactory) {
 
     suspend fun markFailed(pubsubMessageId: String, retryable: Boolean, errorDetail: String) {
         val now = Instant.now()
-        db.dbQuery {
+        db.dbQuerySystem {
             NotificationEventsTable.update({ NotificationEventsTable.pubsubMessageId eq pubsubMessageId.take(160) }) {
                 it[status] = if (retryable) "FAILED_RETRYABLE" else "FAILED"
                 it[processedAt] = now
